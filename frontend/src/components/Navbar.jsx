@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { HridayaShieldIcon } from "./HridayaLogo";
 
-const Navbar = ({ user, onMenuClick, onLogout }) => {
+const Navbar = ({ user, menuExpanded = false, onMenuClick, onLogout }) => {
     const [notifications, setNotifications] = useState(0);
     const [showProfile, setShowProfile] = useState(false);
     const [currentTime, setCurrentTime] = useState(new Date());
@@ -34,7 +34,9 @@ const Navbar = ({ user, onMenuClick, onLogout }) => {
                     type="button"
                     className="menu-button"
                     onClick={onMenuClick}
-                    aria-label="Toggle navigation"
+                    aria-label={menuExpanded ? "Close navigation" : "Open navigation"}
+                    aria-controls="app-navigation"
+                    aria-expanded={menuExpanded}
                 >
                     ☰
                 </button>
