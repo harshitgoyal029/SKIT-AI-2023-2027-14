@@ -4386,3 +4386,207 @@ select {
         min-width: 720px;
     }
 }
+
+/* Sprint 4: registration and upload form readability */
+.registration-card,
+.upload-card {
+    min-width: 0;
+    padding: clamp(18px, 3vw, 30px);
+    box-shadow: var(--shadow-card);
+}
+
+.form-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.form-grid > *,
+.upload-form-grid > * {
+    min-width: 0;
+}
+
+.form-group label {
+    line-height: 1.4;
+}
+
+.form-group input,
+.form-group select {
+    width: 100%;
+    min-height: 44px;
+    transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.form-group input.input-error,
+.form-group select.input-error {
+    border-color: #dc2626;
+    background: #fffafa;
+}
+
+.form-group input.input-error:focus-visible,
+.form-group select.input-error:focus-visible {
+    outline-color: rgba(220, 38, 38, 0.35);
+}
+
+.field-error {
+    color: #b42318;
+    font-size: 12px;
+    line-height: 1.4;
+}
+
+.sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+.registration-info {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    margin-top: 22px;
+    padding: 16px;
+    border: 1px solid #cfe4f4;
+    border-radius: 12px;
+    background: #f4faff;
+    color: #334e68;
+}
+
+.info-icon {
+    display: grid;
+    width: 30px;
+    height: 30px;
+    flex: 0 0 30px;
+    place-items: center;
+    border-radius: 50%;
+    background: #e0f2fe;
+    color: #0369a1;
+    font-weight: 700;
+}
+
+.registration-info strong {
+    display: block;
+    margin-bottom: 3px;
+    font-size: 13px;
+}
+
+.registration-info p {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.55;
+}
+
+.form-summary {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    margin-top: 16px;
+}
+
+.form-summary > div {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: 5px;
+    padding: 14px;
+    border: 1px solid var(--color-border);
+    border-radius: 11px;
+    background: #f8fafc;
+}
+
+.form-summary span {
+    color: var(--color-subtle);
+    font-size: 11px;
+    line-height: 1.4;
+}
+
+.form-summary strong {
+    color: var(--color-ink);
+    font-size: 15px;
+}
+
+.form-actions .primary-btn,
+.form-actions .secondary-btn,
+.upload-card .primary-btn,
+.upload-card .secondary-btn {
+    min-height: 44px;
+}
+
+.upload-tab-btn {
+    min-height: 44px;
+}
+
+.file-dropzone {
+    min-height: 190px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+}
+
+@media (max-width: 700px) {
+    .registration-card,
+    .upload-card {
+        padding: 20px;
+    }
+
+    .section-title {
+        align-items: flex-start;
+        gap: 10px;
+    }
+
+    .section-icon {
+        flex: 0 0 42px;
+    }
+
+    .form-summary {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .form-summary > div:last-child {
+        grid-column: 1 / -1;
+    }
+
+    .file-dropzone {
+        min-height: 160px;
+        padding: 24px 16px;
+    }
+}
+
+@media (max-width: 480px) {
+    .registration-card,
+    .upload-card {
+        padding: 16px;
+        border-radius: 14px;
+    }
+
+    .form-grid,
+    .form-summary {
+        grid-template-columns: 1fr;
+    }
+
+    .form-summary > div:last-child {
+        grid-column: auto;
+    }
+
+    .form-actions {
+        display: grid;
+        grid-template-columns: 1fr;
+    }
+
+    .form-actions button {
+        width: 100%;
+    }
+
+    .upload-nav-tabs {
+        gap: 8px;
+    }
+
+    .upload-tab-btn {
+        flex: 1 1 100%;
+    }
+}
