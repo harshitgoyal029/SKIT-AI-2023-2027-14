@@ -142,9 +142,13 @@ def ping_db() -> dict:
 
 
 def verify_connection() -> None:
-    """Verify MongoDB is reachable. Called on startup — fails fast if not."""
+    """Verify MongoDB is reachable. Called on startup — retries brief blips, fails on config errors."""
     try:
-        client.admin.command("ping")
+        execute_with_retry(
+            lambda: client.admin.command("ping"),
+            max_retries=2,
+            base_delay=0.25,
+        )
     except (ConfigurationError, ConnectionFailure, ServerSelectionTimeoutError) as exc:
         raise RuntimeError(
             f"Cannot connect to MongoDB at startup.\n"
@@ -187,6 +191,7 @@ def check_connection_health(db: Database | None = None) -> dict:
     Returns overall status, latency, collection existence, and writable check.
     """
     target_db = db if db is not None else database
+    active_client = getattr(target_db, "client", None) or client
     result = {
         "ok": False,
         "database": target_db.name,
@@ -196,15 +201,15 @@ def check_connection_health(db: Database | None = None) -> dict:
     }
     start = time.perf_counter()
     try:
-        # Check command ping
-        client.admin.command("ping")
+        # Check command ping against the active database client
+        active_client.admin.command("ping")
         result["latency_ms"] = round((time.perf_counter() - start) * 1000, 2)
-        
+
         # Check collection listing
         colls = target_db.list_collection_names()
         result["collections"] = colls
-        
-        # Test dry write / read capability in temporary collection or probe
+
+        # Test dry write / read capability in temporary probe collection
         probe_coll = target_db["_connection_probe"]
         probe_id = probe_coll.insert_one({"probe": True, "ts": time.time()}).inserted_id
         probe_coll.delete_one({"_id": probe_id})
@@ -242,8 +247,9 @@ def init_indexes() -> None:
     database["patients"].create_index("riskLevel")
 
 
-def get_collection_stats() -> dict:
+def get_collection_stats(db: Database | None = None) -> dict:
     """Return document counts for each collection (useful for dashboards)."""
+    target_db = db if db is not None else database
     collections = [
         "users", "patients", "patient_profiles", "health_profiles",
         "medical_documents", "clinical_records", "ecg_recordings",
@@ -252,7 +258,7 @@ def get_collection_stats() -> dict:
     stats = {}
     for name in collections:
         try:
-            stats[name] = database[name].count_documents({})
+            stats[name] = target_db[name].count_documents({})
         except Exception:
             stats[name] = 0
     return stats
