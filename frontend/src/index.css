@@ -4188,4 +4188,201 @@ select {
     }
 }
 
+/* Sprint 4: clinician dashboard hierarchy and patient registry */
+.clinician-hero-left {
+    flex: 1 1 360px;
+    min-width: 0;
+}
 
+.clinician-hero-left > div:last-child {
+    min-width: 0;
+}
+
+.clinician-hero-sub {
+    max-width: 620px;
+    line-height: 1.55;
+}
+
+.clinician-hero-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 10px;
+}
+
+.clinician-action-btn {
+    display: inline-flex;
+    min-height: 42px;
+    align-items: center;
+    justify-content: center;
+    padding: 9px 15px;
+    border: 1px solid #ddd6fe;
+    border-radius: 9px;
+    background: #ffffff;
+    color: #6d28d9;
+    font-size: 13px;
+    font-weight: 650;
+    line-height: 1.35;
+    text-align: center;
+    text-decoration: none;
+    transition: background-color 160ms ease, border-color 160ms ease, transform 160ms ease;
+}
+
+.clinician-action-btn:hover {
+    border-color: #c4b5fd;
+    background: #faf5ff;
+    transform: translateY(-1px);
+}
+
+.clinician-action-btn.primary {
+    border-color: #7c3aed;
+}
+
+.clinician-action-btn.primary:hover {
+    border-color: #6d28d9;
+}
+
+.cohort-metric-card,
+.clinician-registry-card {
+    border-color: var(--color-border);
+    box-shadow: var(--shadow-card);
+}
+
+.cohort-metric-card {
+    min-width: 0;
+    transition: border-color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+}
+
+.cohort-metric-card:hover {
+    border-color: #cbd5e1;
+    box-shadow: 0 12px 28px rgba(23, 43, 58, 0.09);
+    transform: translateY(-2px);
+}
+
+.metric-title {
+    line-height: 1.4;
+}
+
+.metric-big {
+    font-size: clamp(24px, 2.4vw, 30px);
+    line-height: 1.2;
+}
+
+.clinician-registry-card {
+    min-width: 0;
+}
+
+.registry-card-header {
+    align-items: flex-end;
+}
+
+.registry-filters {
+    flex: 1 1 360px;
+    justify-content: flex-end;
+    min-width: 0;
+}
+
+.registry-search-input,
+.registry-filter-select {
+    min-height: 42px;
+    color: var(--color-ink);
+}
+
+.registry-search-input {
+    flex: 1 1 220px;
+    max-width: 320px;
+}
+
+.registry-table-wrapper {
+    border: 1px solid var(--color-border);
+    border-radius: 12px;
+    background: var(--color-surface);
+    overscroll-behavior-x: contain;
+}
+
+.registry-table th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    white-space: nowrap;
+}
+
+.registry-table td {
+    vertical-align: middle;
+}
+
+.registry-table tbody tr:last-child td {
+    border-bottom: 0;
+}
+
+.registry-table tbody tr:hover {
+    background: #f8fafc;
+}
+
+.load-case-btn {
+    min-height: 36px;
+    padding: 6px 12px;
+    white-space: nowrap;
+}
+
+@media (max-width: 700px) {
+    .clinician-hero-card {
+        align-items: flex-start;
+        padding: 20px;
+    }
+
+    .clinician-hero-left {
+        flex-basis: 100%;
+        gap: 14px;
+    }
+
+    .clinician-icon-box {
+        width: 48px;
+        height: 48px;
+        flex: 0 0 48px;
+        border-radius: 13px;
+        font-size: 26px;
+    }
+
+    .clinician-badge-row {
+        flex-wrap: wrap;
+    }
+
+    .clinician-hero-card h2 {
+        font-size: 20px;
+        overflow-wrap: anywhere;
+    }
+
+    .clinician-hero-actions {
+        width: 100%;
+        justify-content: stretch;
+    }
+
+    .clinician-action-btn {
+        flex: 1 1 165px;
+    }
+
+    .clinician-registry-card {
+        padding: 16px;
+    }
+
+    .registry-card-header {
+        align-items: stretch;
+    }
+
+    .registry-filters {
+        flex-basis: 100%;
+        flex-direction: column;
+    }
+
+    .registry-search-input,
+    .registry-filter-select {
+        width: 100%;
+        max-width: none;
+    }
+
+    .registry-table {
+        min-width: 720px;
+    }
+}
