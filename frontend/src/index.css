@@ -3392,44 +3392,6 @@ select {
     font-size: 13px;
     color: #64748b;
 }
-
-
-* {
-    margin: 0;
-    padding: 0;
-    box-sizing: border-box;
-}
-
-body {
-    font-family: Inter, Arial, sans-serif;
-    background: #f5f8fa;
-    color: #172b3a;
-}
-
-button,
-input,
-select {
-    font-family: inherit;
-}
-
-.app-container {
-    min-height: 100vh;
-}
-
-@media (max-width: 900px) {
-
-    .ecg-metrics-grid,
-    .ai-report-header,
-    .ai-report-grid {
-        grid-template-columns: 1fr;
-    }
-}
-
-@media print {
-    .ai-report-section .secondary-btn {
-        display: none;
-    }
-}
 .auth-loading-card {
     text-align: center;
 }
