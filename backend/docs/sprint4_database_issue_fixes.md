@@ -88,4 +88,37 @@ backend/tests/test_upload_api.py ......                                  [100%]
 | 2 | `38d0f7b` | `fix(db)` | add BSON ObjectId serialization and document normalization helpers | `backend/database.py` |
 | 3 | `ef18846` | `feat(db)` | add fix_database_anomalies diagnostic tool for orphan and schema recovery | `backend/fix_database_anomalies.py` |
 | 4 | `5b7367a` | `test(db)` | add automated unit test suite for database resilience and anomaly fixes | `backend/database.py`, `backend/tests/test_database_fixes.py` |
-| 5 | `c7d72a7` | `docs(db)` | add Sprint 4 database bug resolution report and update master portfolio | `backend/docs/sprint4_database_issue_fixes.md`, `backend/docs/JATIN_DATABASE_WORK_REPORT.md` |
+| 5 | `e5fc62c` | `docs(db)` | add Sprint 4 database bug resolution report and update master portfolio | `backend/docs/sprint4_database_issue_fixes.md`, `backend/docs/JATIN_DATABASE_WORK_REPORT.md` |
+
+---
+
+## 5. Week 2 Deep Integration Bug Fixes (Nov 28 – Dec 3, 2026)
+
+While continuing Form 2 Sprint 4 testing (`"Will fix problem while testing the database"`), four additional database-backend integration bugs were uncovered and resolved:
+
+1. **Search + Risk-Level Filter Overwrite & Regex Crash (`backend/patient_api.py`, commit `0bea66f`)**:
+   - `list_patients` previously assigned `query["$or"]` sequentially for both `search` and `risk_level`, causing `risk_level` to overwrite and drop the `search` filter. Also escaped regex special characters via `re.escape()` and combined simultaneous filters cleanly using `$and`.
+   - Caught `pymongo.errors.DuplicateKeyError` in `create_patient` to return HTTP `409 Conflict` cleanly under concurrent duplicate registration attempts.
+
+2. **Cascade Deletion Orphan Leak & Dual-ID Lookup Mismatch (`backend/database.py`, `backend/patient_api.py`, commit `3a6a7e1`)**:
+   - Implemented `resolve_patient_id_variants()` and `cascade_delete_patient_records()` so patient deletions remove linked `prediction_results`, `clinical_records`, `ecg_recordings`, and `medical_documents` whether keyed by MongoDB `_id` string or institutional `patientId`.
+   - Upgraded `get_patient_prediction_history()` and `get_patient_latest_explanation()` to query across both identifier variants seamlessly.
+
+3. **Healthcheck Client Mismatch & Transient Blip Resilience (`backend/database.py`, `backend/main.py`, commit `1f0fdb0`)**:
+   - Fixed `check_connection_health(db)` so it pings the passed `target_db.client` instead of always hitting the module-level client.
+   - Upgraded `/health/db` to use `ping_db_resilient()`, added deep diagnostic `/health/db/full`, added transient retry in `verify_connection()`, and parameterized `get_collection_stats(db)`.
+
+4. **Integration Regression Test Suite (`backend/tests/test_db_integration_fixes.py`, commit `6cbb470`)**:
+   - Added 7 targeted integration tests covering combined `$and` filtering, regex escaping, duplicate key race handling, cross-collection cascade delete, dual-ID explainability lookup, and `/health/db/full`.
+   - Full backend suite expanded to **140 passed tests (0 failures)** in 19.99s.
+
+### Week 2 Commits (Dec 3, 2026)
+
+| # | Commit Hash | Type | Commit Message | Files Modified |
+|---|---|---|---|---|
+| 1 | `0bea66f` | `fix(db)` | fix filter overwrite, regex escaping, and DuplicateKeyError handling in patient queries | `backend/patient_api.py` |
+| 2 | `3a6a7e1` | `fix(db)` | implement cascade delete cleanup and dual-ID patient resolution | `backend/database.py`, `backend/patient_api.py` |
+| 3 | `1f0fdb0` | `fix(db)` | upgrade healthcheck endpoints, active client probe, and startup retry | `backend/database.py`, `backend/main.py` |
+| 4 | `6cbb470` | `test(db)` | add integration fix tests for query filtering, cascade delete, dual-ID lookup, and health diagnostics | `backend/tests/test_db_integration_fixes.py` |
+| 5 | `HEAD` | `docs(db)` | document Sprint 4 Week 2 integration bug fixes and update master DB work report | `backend/docs/sprint4_database_issue_fixes.md`, `backend/docs/JATIN_DATABASE_WORK_REPORT.md` |
+
