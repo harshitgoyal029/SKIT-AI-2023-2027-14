@@ -1,3 +1,18 @@
+:root {
+    color-scheme: light;
+    --color-ink: #172b3a;
+    --color-muted: #52636d;
+    --color-subtle: #64748b;
+    --color-brand: #0f766e;
+    --color-brand-soft: #e8f7f6;
+    --color-surface: #ffffff;
+    --color-canvas: #f5f8fa;
+    --color-border: #e2e8f0;
+    --color-focus: rgba(15, 118, 110, 0.38);
+    --radius-card: 16px;
+    --shadow-card: 0 8px 24px rgba(23, 43, 58, 0.06);
+}
+
 * {
     margin: 0;
     padding: 0;
@@ -5,15 +20,37 @@
 }
 
 body {
-    font-family: Inter, Arial, sans-serif;
-    background: #f5f8fa;
-    color: #172b3a;
+    min-height: 100vh;
+    font-family: Inter, "Segoe UI", Arial, sans-serif;
+    line-height: 1.5;
+    background: var(--color-canvas);
+    color: var(--color-ink);
+}
+
+#root {
+    min-height: 100vh;
 }
 
 button,
 input,
 select {
     font-family: inherit;
+}
+
+:focus-visible {
+    outline: 3px solid var(--color-focus);
+    outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        scroll-behavior: auto !important;
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+    }
 }
 
 .app-container {
