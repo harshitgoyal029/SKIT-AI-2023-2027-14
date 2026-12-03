@@ -307,16 +307,94 @@ def get_patient_by_identifier(identifier: str, db: Database | None = None) -> di
     return doc
 
 
+def resolve_patient_id_variants(
+    identifier_or_doc: str | dict,
+    db: Database | None = None,
+) -> list[str]:
+    """Return all unique string identifiers (_id and institutional patientId) for a patient.
+
+    Resolves the dual-ID mismatch where some collections store MongoDB ObjectId strings
+    while others reference the human-readable `patientId` (e.g. 'CVD-101').
+    """
+    target_db = db if db is not None else database
+    variants: list[str] = []
+
+    def _add(val: Any) -> None:
+        if val is not None:
+            s = str(val).strip()
+            if s and s not in variants:
+                variants.append(s)
+
+    if isinstance(identifier_or_doc, dict):
+        _add(identifier_or_doc.get("_id"))
+        _add(identifier_or_doc.get("patientId"))
+        _add(identifier_or_doc.get("id"))
+        return variants
+
+    _add(identifier_or_doc)
+    doc = get_patient_by_identifier(str(identifier_or_doc), db=target_db)
+    if doc:
+        _add(doc.get("_id"))
+        _add(doc.get("patientId"))
+    return variants
+
+
+def cascade_delete_patient_records(
+    patient: dict,
+    db: Database | None = None,
+) -> dict[str, int]:
+    """Delete a patient and cascade-remove all linked child documents to prevent orphans.
+
+    Matches both MongoDB string `_id` and institutional `patientId` across
+    `prediction_results`, `clinical_records`, `ecg_recordings`, and `medical_documents`.
+    """
+    target_db = db if db is not None else database
+    variants = resolve_patient_id_variants(patient, db=target_db)
+
+    deleted_counts: dict[str, int] = {"patients": 0}
+    if "_id" in patient:
+        res = target_db["patients"].delete_one({"_id": patient["_id"]})
+        deleted_counts["patients"] = getattr(res, "deleted_count", 0) or 0
+    elif patient.get("patientId"):
+        res = target_db["patients"].delete_one({"patientId": patient["patientId"]})
+        deleted_counts["patients"] = getattr(res, "deleted_count", 0) or 0
+
+    child_collections = (
+        "prediction_results",
+        "clinical_records",
+        "ecg_recordings",
+        "medical_documents",
+    )
+    if not variants:
+        for col in child_collections:
+            deleted_counts[col] = 0
+        return deleted_counts
+
+    child_filter = (
+        {"patient_id": variants[0]}
+        if len(variants) == 1
+        else {"patient_id": {"$in": variants}}
+    )
+    for col in child_collections:
+        res = target_db[col].delete_many(child_filter)
+        count = getattr(res, "deleted_count", 0)
+        deleted_counts[col] = count if isinstance(count, int) else 0
+
+    return deleted_counts
+
+
 def get_patient_prediction_history(patient_id: str, limit: int = 10, db: Database | None = None) -> list:
     """Return a patient's most recent AI prediction results, newest first.
 
-    Uses the (patient_id, created_at) compound index created in
-    init_indexes(). Groundwork for the SHAP/LIME explanation history UI.
+    Uses the (patient_id, created_at) compound index created in init_indexes() and
+    resolves both MongoDB _id strings and institutional patientId values.
     """
     target_db = db if db is not None else database
+    variants = resolve_patient_id_variants(patient_id, db=target_db)
+    pid_filter = variants[0] if len(variants) == 1 else {"$in": variants}
     cursor = (
         target_db["prediction_results"]
-        .find({"patient_id": patient_id})
+        .find({"patient_id": pid_filter})
         .sort("created_at", -1)
         .limit(limit)
     )
@@ -411,10 +489,13 @@ def get_patient_latest_explanation(
 ) -> dict | None:
     """Retrieve the most recent SHAP explainability report for a patient.
 
-    Used by the Clinician Dashboard (ShapChart.jsx) to display feature impact.
+    Resolves both MongoDB `_id` strings and institutional `patientId` values so
+    dashboard explainability lookups succeed regardless of which ID saved the record.
     """
     target_db = db if db is not None else database
-    query = {"patient_id": patient_id}
+    variants = resolve_patient_id_variants(patient_id, db=target_db)
+    pid_filter = variants[0] if len(variants) == 1 else {"$in": variants}
+    query: dict[str, Any] = {"patient_id": pid_filter}
     if model_name:
         query["model_name"] = model_name
 

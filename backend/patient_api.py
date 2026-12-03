@@ -274,7 +274,7 @@ def delete_patient(
     identifier: str,
     db: Database = Depends(get_db),
 ) -> MessageResponse:
-    """Delete a patient record and their related predictions."""
+    """Delete a patient record and cascade-clean all linked predictions, vitals, and ECGs."""
     patient = get_patient_by_identifier(identifier, db=db)
     if not patient:
         raise HTTPException(
@@ -282,8 +282,9 @@ def delete_patient(
             detail=f"Patient '{identifier}' was not found.",
         )
 
-    db["patients"].delete_one({"_id": patient["_id"]})
-    db["prediction_results"].delete_many({"patient_id": str(patient["_id"])})
+    from database import cascade_delete_patient_records
+
+    cascade_delete_patient_records(patient, db=db)
     return MessageResponse(message=f"Patient '{patient.get('patientId', identifier)}' deleted successfully.")
 
 
