@@ -22,7 +22,13 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from auth import router as auth_router
 from config import settings
-from database import get_collection_stats, init_indexes, ping_db, verify_connection
+from database import (
+    check_connection_health,
+    get_collection_stats,
+    init_indexes,
+    ping_db_resilient,
+    verify_connection,
+)
 from upload import router as upload_router
 from predict import router as predict_router
 from patient_api import router as patient_router
@@ -109,9 +115,21 @@ def health_check():
 
 @app.get("/health/db", tags=["System"])
 def db_health_check():
-    """Database health check — pings MongoDB and returns connection status."""
-    result = ping_db()
+    """Database health check — pings MongoDB with transient retry and returns connection status."""
+    result = ping_db_resilient()
     if not result["connected"]:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=result,
+        )
+    return result
+
+
+@app.get("/health/db/full", tags=["System"])
+def db_full_health_check():
+    """Deep database diagnostic — checks ping latency, active collections, and write probe."""
+    result = check_connection_health()
+    if not result.get("ok"):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=result,

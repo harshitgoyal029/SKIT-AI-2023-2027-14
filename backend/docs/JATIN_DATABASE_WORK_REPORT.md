@@ -211,3 +211,30 @@ Collection document counts:
 
 === Result: HEALTHY ===
 ```
+
+---
+
+## 6. Sprint 4: Database Issue Fixes & Resilience Architecture (22/11/2026 – 04/12/2026)
+
+**Form 2 Task:** *"Sprint 4: Fix database issue — Will fix problem while testing the database."*
+
+### 6.1 Problems Identified During Testing
+1. **Transient Socket & Atlas Reconnection Drops**: Atlas cluster failover caused unhandled `AutoReconnect` errors during concurrent queries.
+2. **BSON ObjectId / Datetime Serialization Errors**: FastAPI JSON responses failed when returning documents containing raw BSON `ObjectId` and `datetime` types.
+3. **Orphan & Corrupted Records from Test Runs**: Repeated test cycles left orphan clinical and ECG records, out-of-range vitals, and missing timestamps.
+4. **Index Verification Gaps**: Need for automated schema drift and index recovery verification.
+
+### 6.2 Fixes Implemented & Delivered
+1. **Connection Retry Decorator (`backend/database.py`)**: `@with_db_retry` with exponential backoff and randomized jitter for `AutoReconnect`, `ConnectionFailure`, `ServerSelectionTimeoutError`.
+2. **Document Normalization & Serialization Helpers (`backend/database.py`)**: `serialize_object_id()`, `normalize_mongo_doc()`, `safe_find_one()`, and `safe_find()`.
+3. **Database Diagnostic & Recovery CLI (`backend/fix_database_anomalies.py`)**: Audits and repairs orphan records, clamps outlier vitals, fixes timestamps, and verifies compound indexes.
+4. **Automated Unit Test Suite (`backend/tests/test_database_fixes.py`)**: 13 unit tests verifying retries, normalization, and repair pipelines.
+5. **Full Test Suite Status**: Expanded to **133 passed tests** across the entire project backend (Week 1) and **140 passed tests** after Week 2 integration bug fixes (Dec 3, 2026).
+
+### 6.3 Week 2 Integration Fixes (28/11/2026 – 03/12/2026)
+1. **Query Filter Overwrite & Regex Crash (`backend/patient_api.py`)**: Combined simultaneous `search` and `risk_level` queries with `$and`, escaped user search regexes via `re.escape()`, and mapped concurrent `DuplicateKeyError` to HTTP 409.
+2. **Cascade Deletion & Dual-ID Lookup (`backend/database.py`, `backend/patient_api.py`)**: Implemented `resolve_patient_id_variants()` and `cascade_delete_patient_records()` to eliminate orphan records across `prediction_results`, `clinical_records`, `ecg_recordings`, and `medical_documents` regardless of whether records use `_id` or `patientId`.
+3. **Diagnostic Healthcheck & Active Client Fix (`backend/database.py`, `backend/main.py`)**: Fixed `check_connection_health()` to ping `target_db.client`, upgraded `/health/db` to `ping_db_resilient()`, added `/health/db/full`, and added startup transient retry in `verify_connection()`.
+4. **Integration Regression Tests (`backend/tests/test_db_integration_fixes.py`)**: Added 7 integration tests validating all fixes (**140 passed, 0 failed**).
+
+

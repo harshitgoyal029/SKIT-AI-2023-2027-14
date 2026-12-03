@@ -1,8 +1,91 @@
+import functools
+import logging
+import random
+import time
+from typing import Any, Callable, TypeVar
+
 from pymongo import MongoClient
 from pymongo.database import Database
-from pymongo.errors import ConfigurationError, ConnectionFailure, ServerSelectionTimeoutError
+from pymongo.errors import (
+    AutoReconnect,
+    ConfigurationError,
+    ConnectionFailure,
+    NetworkTimeout,
+    ServerSelectionTimeoutError,
+)
 
 from config import settings
+
+logger = logging.getLogger("cvd_xai.database")
+
+F = TypeVar("F", bound=Callable[..., Any])
+
+RETRYABLE_EXCEPTIONS = (
+    AutoReconnect,
+    ConnectionFailure,
+    ServerSelectionTimeoutError,
+    NetworkTimeout,
+)
+
+
+def with_db_retry(
+    max_retries: int = 3,
+    base_delay: float = 0.25,
+    backoff_factor: float = 2.0,
+    exceptions: tuple = RETRYABLE_EXCEPTIONS,
+) -> Callable[[F], F]:
+    """Decorator to retry MongoDB operations upon transient network/server failures.
+
+    Applies exponential backoff with random jitter to prevent thundering herd.
+    """
+    def decorator(func: F) -> F:
+        @functools.wraps(func)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            delay = base_delay
+            last_err = None
+            fn_name = getattr(func, "__name__", repr(func))
+            for attempt in range(1, max_retries + 1):
+                try:
+                    return func(*args, **kwargs)
+                except exceptions as exc:
+                    last_err = exc
+                    if attempt == max_retries:
+                        logger.error(
+                            "Database operation '%s' failed after %d attempts: %s",
+                            fn_name,
+                            attempt,
+                            exc,
+                        )
+                        raise
+                    jitter = random.uniform(0.8, 1.2)
+                    sleep_time = delay * jitter
+                    logger.warning(
+                        "Transient DB error in '%s' (attempt %d/%d): %s. Retrying in %.2fs...",
+                        fn_name,
+                        attempt,
+                        max_retries,
+                        exc,
+                        sleep_time,
+                    )
+                    time.sleep(sleep_time)
+                    delay *= backoff_factor
+            if last_err:
+                raise last_err
+        return wrapper  # type: ignore
+    return decorator
+
+
+def execute_with_retry(
+    func: Callable[..., Any],
+    *args: Any,
+    max_retries: int = 3,
+    base_delay: float = 0.25,
+    **kwargs: Any,
+) -> Any:
+    """Execute a database callable with automatic retry on transient connection failures."""
+    decorated = with_db_retry(max_retries=max_retries, base_delay=base_delay)(func)
+    return decorated(*args, **kwargs)
+
 
 
 
@@ -59,9 +142,13 @@ def ping_db() -> dict:
 
 
 def verify_connection() -> None:
-    """Verify MongoDB is reachable. Called on startup — fails fast if not."""
+    """Verify MongoDB is reachable. Called on startup — retries brief blips, fails on config errors."""
     try:
-        client.admin.command("ping")
+        execute_with_retry(
+            lambda: client.admin.command("ping"),
+            max_retries=2,
+            base_delay=0.25,
+        )
     except (ConfigurationError, ConnectionFailure, ServerSelectionTimeoutError) as exc:
         raise RuntimeError(
             f"Cannot connect to MongoDB at startup.\n"
@@ -69,6 +156,71 @@ def verify_connection() -> None:
             f"  Error: {exc}\n"
             f"  → Check your .env file and network connection."
         ) from exc
+
+
+def ping_db_resilient(max_retries: int = 2) -> dict:
+    """Ping MongoDB with automatic retry on transient network glitch.
+
+    Useful for healthcheck endpoints to prevent flapping during minor DNS/network blips.
+    """
+    def _ping():
+        start = time.perf_counter()
+        client.admin.command("ping")
+        return round((time.perf_counter() - start) * 1000, 2)
+
+    try:
+        latency = execute_with_retry(_ping, max_retries=max_retries, base_delay=0.2)
+        return {
+            "connected": True,
+            "database": settings.MONGODB_DB_NAME,
+            "latency_ms": latency,
+            "resilient": True,
+        }
+    except Exception as exc:
+        return {
+            "connected": False,
+            "database": settings.MONGODB_DB_NAME,
+            "error": str(exc),
+            "resilient": True,
+        }
+
+
+def check_connection_health(db: Database | None = None) -> dict:
+    """Run an end-to-end diagnostic check on the database connection and core collections.
+
+    Returns overall status, latency, collection existence, and writable check.
+    """
+    target_db = db if db is not None else database
+    active_client = getattr(target_db, "client", None) or client
+    result = {
+        "ok": False,
+        "database": target_db.name,
+        "collections": [],
+        "latency_ms": None,
+        "writable": False,
+    }
+    start = time.perf_counter()
+    try:
+        # Check command ping against the active database client
+        active_client.admin.command("ping")
+        result["latency_ms"] = round((time.perf_counter() - start) * 1000, 2)
+
+        # Check collection listing
+        colls = target_db.list_collection_names()
+        result["collections"] = colls
+
+        # Test dry write / read capability in temporary probe collection
+        probe_coll = target_db["_connection_probe"]
+        probe_id = probe_coll.insert_one({"probe": True, "ts": time.time()}).inserted_id
+        probe_coll.delete_one({"_id": probe_id})
+        result["writable"] = True
+        result["ok"] = True
+    except Exception as exc:
+        result["error"] = str(exc)
+        logger.warning("Connection healthcheck failed: %s", exc)
+
+    return result
+
 
 
 def init_indexes() -> None:
@@ -95,8 +247,9 @@ def init_indexes() -> None:
     database["patients"].create_index("riskLevel")
 
 
-def get_collection_stats() -> dict:
+def get_collection_stats(db: Database | None = None) -> dict:
     """Return document counts for each collection (useful for dashboards)."""
+    target_db = db if db is not None else database
     collections = [
         "users", "patients", "patient_profiles", "health_profiles",
         "medical_documents", "clinical_records", "ecg_recordings",
@@ -105,7 +258,7 @@ def get_collection_stats() -> dict:
     stats = {}
     for name in collections:
         try:
-            stats[name] = database[name].count_documents({})
+            stats[name] = target_db[name].count_documents({})
         except Exception:
             stats[name] = 0
     return stats
@@ -160,16 +313,94 @@ def get_patient_by_identifier(identifier: str, db: Database | None = None) -> di
     return doc
 
 
+def resolve_patient_id_variants(
+    identifier_or_doc: str | dict,
+    db: Database | None = None,
+) -> list[str]:
+    """Return all unique string identifiers (_id and institutional patientId) for a patient.
+
+    Resolves the dual-ID mismatch where some collections store MongoDB ObjectId strings
+    while others reference the human-readable `patientId` (e.g. 'CVD-101').
+    """
+    target_db = db if db is not None else database
+    variants: list[str] = []
+
+    def _add(val: Any) -> None:
+        if val is not None:
+            s = str(val).strip()
+            if s and s not in variants:
+                variants.append(s)
+
+    if isinstance(identifier_or_doc, dict):
+        _add(identifier_or_doc.get("_id"))
+        _add(identifier_or_doc.get("patientId"))
+        _add(identifier_or_doc.get("id"))
+        return variants
+
+    _add(identifier_or_doc)
+    doc = get_patient_by_identifier(str(identifier_or_doc), db=target_db)
+    if doc:
+        _add(doc.get("_id"))
+        _add(doc.get("patientId"))
+    return variants
+
+
+def cascade_delete_patient_records(
+    patient: dict,
+    db: Database | None = None,
+) -> dict[str, int]:
+    """Delete a patient and cascade-remove all linked child documents to prevent orphans.
+
+    Matches both MongoDB string `_id` and institutional `patientId` across
+    `prediction_results`, `clinical_records`, `ecg_recordings`, and `medical_documents`.
+    """
+    target_db = db if db is not None else database
+    variants = resolve_patient_id_variants(patient, db=target_db)
+
+    deleted_counts: dict[str, int] = {"patients": 0}
+    if "_id" in patient:
+        res = target_db["patients"].delete_one({"_id": patient["_id"]})
+        deleted_counts["patients"] = getattr(res, "deleted_count", 0) or 0
+    elif patient.get("patientId"):
+        res = target_db["patients"].delete_one({"patientId": patient["patientId"]})
+        deleted_counts["patients"] = getattr(res, "deleted_count", 0) or 0
+
+    child_collections = (
+        "prediction_results",
+        "clinical_records",
+        "ecg_recordings",
+        "medical_documents",
+    )
+    if not variants:
+        for col in child_collections:
+            deleted_counts[col] = 0
+        return deleted_counts
+
+    child_filter = (
+        {"patient_id": variants[0]}
+        if len(variants) == 1
+        else {"patient_id": {"$in": variants}}
+    )
+    for col in child_collections:
+        res = target_db[col].delete_many(child_filter)
+        count = getattr(res, "deleted_count", 0)
+        deleted_counts[col] = count if isinstance(count, int) else 0
+
+    return deleted_counts
+
+
 def get_patient_prediction_history(patient_id: str, limit: int = 10, db: Database | None = None) -> list:
     """Return a patient's most recent AI prediction results, newest first.
 
-    Uses the (patient_id, created_at) compound index created in
-    init_indexes(). Groundwork for the SHAP/LIME explanation history UI.
+    Uses the (patient_id, created_at) compound index created in init_indexes() and
+    resolves both MongoDB _id strings and institutional patientId values.
     """
     target_db = db if db is not None else database
+    variants = resolve_patient_id_variants(patient_id, db=target_db)
+    pid_filter = variants[0] if len(variants) == 1 else {"$in": variants}
     cursor = (
         target_db["prediction_results"]
-        .find({"patient_id": patient_id})
+        .find({"patient_id": pid_filter})
         .sort("created_at", -1)
         .limit(limit)
     )
@@ -264,10 +495,13 @@ def get_patient_latest_explanation(
 ) -> dict | None:
     """Retrieve the most recent SHAP explainability report for a patient.
 
-    Used by the Clinician Dashboard (ShapChart.jsx) to display feature impact.
+    Resolves both MongoDB `_id` strings and institutional `patientId` values so
+    dashboard explainability lookups succeed regardless of which ID saved the record.
     """
     target_db = db if db is not None else database
-    query = {"patient_id": patient_id}
+    variants = resolve_patient_id_variants(patient_id, db=target_db)
+    pid_filter = variants[0] if len(variants) == 1 else {"$in": variants}
+    query: dict[str, Any] = {"patient_id": pid_filter}
     if model_name:
         query["model_name"] = model_name
 
@@ -317,3 +551,103 @@ def get_global_feature_importance(
         item["importance_rank"] = idx
 
     return ranked[:limit]
+
+
+def serialize_object_id(val: Any) -> Any:
+    """Recursively convert BSON ObjectId and datetime to JSON-serializable primitives.
+
+    Fixes FastAPI / Pydantic serialization errors when returning raw MongoDB documents.
+    """
+    from bson import ObjectId
+    from datetime import datetime, date
+
+    if isinstance(val, ObjectId):
+        return str(val)
+    elif isinstance(val, (datetime, date)):
+        return val.isoformat()
+    elif isinstance(val, dict):
+        return {k: serialize_object_id(v) for k, v in val.items()}
+    elif isinstance(val, (list, tuple, set)):
+        return [serialize_object_id(item) for item in val]
+    return val
+
+
+def normalize_mongo_doc(
+    doc: dict | None,
+    id_field: str = "id",
+    keep_raw_id: bool = False,
+) -> dict | None:
+    """Normalize a MongoDB document for API responses.
+
+    Converts `_id` (ObjectId) to string `id` (or `id_field`), converts nested
+    ObjectIds/datetimes to ISO strings, and optionally strips the leading underscore `_id`.
+    """
+    if doc is None:
+        return None
+
+    cleaned = serialize_object_id(doc)
+    if "_id" in cleaned:
+        raw_id_str = str(cleaned["_id"])
+        if id_field:
+            cleaned[id_field] = raw_id_str
+        if not keep_raw_id and id_field != "_id":
+            del cleaned["_id"]
+    return cleaned
+
+
+def normalize_mongo_cursor(
+    cursor: Any,
+    id_field: str = "id",
+    keep_raw_id: bool = False,
+) -> list[dict]:
+    """Iterate and normalize all documents from a cursor or list."""
+    return [
+        normalize_mongo_doc(doc, id_field=id_field, keep_raw_id=keep_raw_id)
+        for doc in cursor
+        if doc is not None
+    ]
+
+
+def safe_find_one(
+    collection_name: str,
+    query: dict,
+    projection: dict | None = None,
+    normalize: bool = True,
+    db: Database | None = None,
+) -> dict | None:
+    """Execute find_one with automatic retry on transient failure and optional doc normalization."""
+    target_db = db if db is not None else database
+
+    @with_db_retry(max_retries=3)
+    def _run():
+        return target_db[collection_name].find_one(query, projection)
+
+    doc = _run()
+    return normalize_mongo_doc(doc) if normalize else doc
+
+
+def safe_find(
+    collection_name: str,
+    query: dict | None = None,
+    projection: dict | None = None,
+    limit: int = 0,
+    sort: list | None = None,
+    normalize: bool = True,
+    db: Database | None = None,
+) -> list[dict]:
+    """Execute find with automatic retry and optional normalization."""
+    target_db = db if db is not None else database
+    q = query if query is not None else {}
+
+    @with_db_retry(max_retries=3)
+    def _run():
+        cursor = target_db[collection_name].find(q, projection)
+        if sort:
+            cursor = cursor.sort(sort)
+        if limit > 0:
+            cursor = cursor.limit(limit)
+        return list(cursor)
+
+    docs = _run()
+    return normalize_mongo_cursor(docs) if normalize else docs
+

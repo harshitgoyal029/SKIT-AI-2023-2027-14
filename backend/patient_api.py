@@ -5,6 +5,7 @@ Sprint 2(C): Full CRUD operations for clinical patients integrated with
 the DNN prediction engine and MongoDB persistence.
 """
 
+import re
 from datetime import datetime, timezone
 from typing import Any, List, Optional, Union
 
@@ -13,6 +14,7 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from pymongo.database import Database
+from pymongo.errors import DuplicateKeyError
 
 from database import database as default_db, get_db, get_patient_by_identifier
 from ml_engine import predict_patient
@@ -132,8 +134,14 @@ def create_patient(
             patient_dict["risk_level"] = "Pending"
             patient_dict["prediction_note"] = f"Assessment deferred: {exc}"
 
-    # Insert into MongoDB
-    insert_result = db["patients"].insert_one(patient_dict)
+    # Insert into MongoDB (handle concurrent duplicate registration cleanly)
+    try:
+        insert_result = db["patients"].insert_one(patient_dict)
+    except DuplicateKeyError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Patient ID '{patient_id_clean}' already exists in the system.",
+        )
     patient_dict["_id"] = str(insert_result.inserted_id)
     patient_dict["id"] = patient_dict["_id"]
 
@@ -166,18 +174,30 @@ def list_patients(
     db: Database = Depends(get_db),
 ) -> dict:
     """Retrieve all registered patients with optional filtering, search, and pagination."""
-    query = {}
-    if search:
-        s = search.strip()
-        query["$or"] = [
-            {"name": {"$regex": s, "$options": "i"}},
-            {"patientId": {"$regex": s, "$options": "i"}},
-        ]
-    if risk_level:
-        query["$or"] = [
-            {"riskLevel": risk_level},
-            {"risk_level": risk_level},
-        ]
+    conditions = []
+    if search and search.strip():
+        safe_search = re.escape(search.strip())
+        conditions.append({
+            "$or": [
+                {"name": {"$regex": safe_search, "$options": "i"}},
+                {"patientId": {"$regex": safe_search, "$options": "i"}},
+            ]
+        })
+    if risk_level and risk_level.strip():
+        rl = risk_level.strip()
+        conditions.append({
+            "$or": [
+                {"riskLevel": rl},
+                {"risk_level": rl},
+            ]
+        })
+
+    if len(conditions) == 1:
+        query = conditions[0]
+    elif len(conditions) > 1:
+        query = {"$and": conditions}
+    else:
+        query = {}
 
     total = db["patients"].count_documents(query)
     cursor = db["patients"].find(query).sort("createdAt", -1).skip(skip).limit(limit)
@@ -254,7 +274,7 @@ def delete_patient(
     identifier: str,
     db: Database = Depends(get_db),
 ) -> MessageResponse:
-    """Delete a patient record and their related predictions."""
+    """Delete a patient record and cascade-clean all linked predictions, vitals, and ECGs."""
     patient = get_patient_by_identifier(identifier, db=db)
     if not patient:
         raise HTTPException(
@@ -262,8 +282,9 @@ def delete_patient(
             detail=f"Patient '{identifier}' was not found.",
         )
 
-    db["patients"].delete_one({"_id": patient["_id"]})
-    db["prediction_results"].delete_many({"patient_id": str(patient["_id"])})
+    from database import cascade_delete_patient_records
+
+    cascade_delete_patient_records(patient, db=db)
     return MessageResponse(message=f"Patient '{patient.get('patientId', identifier)}' deleted successfully.")
 
 
