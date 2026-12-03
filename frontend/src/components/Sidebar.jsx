@@ -63,7 +63,12 @@ const Sidebar = ({ isOpen = true, onClose }) => {
                 />
             )}
 
-            <aside className={`sidebar ${isOpen ? "sidebar-visible" : "sidebar-hidden"}`}>
+            <aside
+                id="app-navigation"
+                className={`sidebar ${isOpen ? "sidebar-visible" : "sidebar-hidden"}`}
+                aria-hidden={!isOpen}
+                inert={!isOpen}
+            >
                 <div className="sidebar-title">
                     <span>{roleConfig.roleTitle}</span>
                 </div>

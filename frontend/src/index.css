@@ -1723,6 +1723,109 @@ select {
     }
 }
 
+@media (min-width: 701px) {
+    .sidebar.sidebar-hidden {
+        display: none;
+    }
+}
+
+@media (max-width: 900px) {
+    .content {
+        min-width: 0;
+        padding: 24px;
+    }
+}
+
+@media (max-width: 700px) {
+    .navbar {
+        position: sticky;
+        top: 0;
+        z-index: 80;
+        height: 64px;
+        padding: 0 16px;
+    }
+
+    .navbar-left {
+        gap: 8px;
+        min-width: 0;
+    }
+
+    .navbar-left h2 {
+        font-size: 16px;
+    }
+
+    .navbar-left span,
+    .navbar-time {
+        display: none;
+    }
+
+    .navbar-right {
+        gap: 8px;
+    }
+
+    .main-container {
+        position: relative;
+        min-height: calc(100vh - 64px);
+    }
+
+    .content {
+        width: 100%;
+        min-width: 0;
+        padding: clamp(16px, 4vw, 24px);
+    }
+
+    .sidebar,
+    .sidebar.sidebar-hidden {
+        position: fixed;
+        inset: 64px auto 0 0;
+        z-index: 70;
+        display: flex;
+        width: min(86vw, 300px);
+        padding: 24px 16px;
+        overflow-y: auto;
+        background: var(--color-surface);
+        box-shadow: 12px 0 32px rgba(15, 23, 42, 0.16);
+        transform: translateX(-105%);
+        transition: transform 180ms ease;
+    }
+
+    .sidebar.sidebar-visible {
+        transform: translateX(0);
+    }
+
+    .sidebar-overlay {
+        position: fixed;
+        inset: 64px 0 0;
+        z-index: 65;
+        display: block;
+        border: 0;
+        background: rgba(15, 23, 42, 0.42);
+    }
+
+    .content-wrapper {
+        min-width: 0;
+    }
+}
+
+@media (max-width: 420px) {
+    .navbar {
+        padding-inline: 12px;
+    }
+
+    .navbar-left h2 {
+        font-size: 14px;
+    }
+
+    .profile > div:nth-child(2),
+    .profile-arrow {
+        display: none;
+    }
+
+    .profile-menu {
+        width: min(230px, calc(100vw - 24px));
+    }
+}
+
 /* ==========================================================================
    Role-Based Authentication & Navigation Styles
    ========================================================================== */

@@ -6,7 +6,9 @@ import { getStoredUser, logout } from "../services/authService";
 
 const DashboardLayout = () => {
     const navigate = useNavigate();
-    const [sidebarOpen, setSidebarOpen] = useState(true);
+    const [sidebarOpen, setSidebarOpen] = useState(() =>
+        window.matchMedia("(min-width: 701px)").matches
+    );
     const [online, setOnline] = useState(navigator.onLine);
     const [user, setUser] = useState(getStoredUser);
 
@@ -17,6 +19,11 @@ const DashboardLayout = () => {
             setUser(null);
             navigate("/login", { replace: true });
         };
+        const navigationBreakpoint = window.matchMedia("(min-width: 701px)");
+        const syncNavigation = () => setSidebarOpen(navigationBreakpoint.matches);
+
+        syncNavigation();
+        navigationBreakpoint.addEventListener("change", syncNavigation);
 
         window.addEventListener("online", handleOnline);
         window.addEventListener("offline", handleOffline);
@@ -26,6 +33,7 @@ const DashboardLayout = () => {
             window.removeEventListener("online", handleOnline);
             window.removeEventListener("offline", handleOffline);
             window.removeEventListener("cvd-xai:unauthorized", handleUnauthorized);
+            navigationBreakpoint.removeEventListener("change", syncNavigation);
         };
     }, [navigate]);
 
@@ -37,7 +45,12 @@ const DashboardLayout = () => {
 
     return (
         <div className={`app-container ${sidebarOpen ? "sidebar-open" : "sidebar-closed"}`}>
-            <Navbar user={user} onMenuClick={() => setSidebarOpen((open) => !open)} onLogout={handleLogout} />
+            <Navbar
+                user={user}
+                menuExpanded={sidebarOpen}
+                onMenuClick={() => setSidebarOpen((open) => !open)}
+                onLogout={handleLogout}
+            />
 
             <div className="main-container">
                 <Sidebar
