@@ -349,3 +349,47 @@ class TestECGPredictionEndpoints:
         items = hist_resp.json()
         assert len(items) >= 1
         assert any(item.get("model_name") == "ecg_cnn_bilstm" for item in items)
+
+    def test_parse_json_ecg_formats(self):
+        import json as _json
+        signal = generate_synthetic_ecg(samples=100, leads=12)
+        raw_arr = _json.dumps(signal.tolist()).encode("utf-8")
+        wrapped_obj = _json.dumps({"signal_data": signal.tolist()}).encode("utf-8")
+
+        parsed_arr = parse_ecg_file(raw_arr, filename="ecg.json")
+        parsed_obj = parse_ecg_file(wrapped_obj, filename="ecg.json")
+        assert parsed_arr.shape == (5000, 12)
+        assert parsed_obj.shape == (5000, 12)
+
+    def test_non_numeric_pdf_ecg_returns_422(self, client, mock_db, test_user, tmp_path):
+        pdf_path = tmp_path / "scan.pdf"
+        pdf_path.write_bytes(b"%PDF-1.4 fake pdf content")
+        rec_id = mock_db["ecg_recordings"].insert_one({
+            "patient_id": str(test_user["_id"]),
+            "original_name": "scan.pdf",
+            "storage_path": str(pdf_path),
+            "sampling_rate_hz": 500,
+        }).inserted_id
+
+        resp = client.get(f"/api/predict/ecg/{rec_id}")
+        assert resp.status_code == 422
+        assert "numeric waveform data" in resp.json()["detail"].lower()
+
+    @pytest.mark.parametrize(
+        "metadata",
+        [
+            {"sampling_rate_hz": 50},
+            {"sampling_rate_hz": 2500},
+            {"lead_count": 2},
+            {"duration_seconds": 0},
+        ],
+    )
+    def test_predict_ecg_upload_rejects_invalid_metadata(self, client, metadata):
+        signal = generate_synthetic_ecg(samples=100, leads=12)
+        csv_bytes = "\n".join(",".join(f"{x:.3f}" for x in row) for row in signal).encode("utf-8")
+        resp = client.post(
+            "/api/predict/ecg/upload",
+            files={"file": ("sample.csv", csv_bytes, "text/csv")},
+            data=metadata,
+        )
+        assert resp.status_code == 422

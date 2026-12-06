@@ -1,5 +1,5 @@
 """
-CardioXAI — Advanced ECG Analysis & Prediction Engine.
+Hridaya Rakshak AI — Advanced ECG Analysis & Prediction Engine.
 
 Sprint 3(B): Full ECG Prediction APIs.
 Provides:
@@ -12,6 +12,7 @@ Provides:
 """
 
 import io
+import json
 import re
 from pathlib import Path
 from typing import Optional, Union
@@ -22,9 +23,39 @@ from scipy.signal import butter, filtfilt, find_peaks
 LEAD_NAMES = ["I", "II", "III", "aVR", "aVL", "aVF", "V1", "V2", "V3", "V4", "V5", "V6"]
 STANDARD_FS = 500
 STANDARD_SAMPLES = 5000  # 10 seconds at 500 Hz
+NON_SIGNAL_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg"}
 
 
 # ── 1. Signal Loading & Parsing ───────────────────────────────────
+
+
+def _parse_json_ecg(content_bytes: bytes) -> np.ndarray:
+    """Parse JSON ECG payload (array or object with signal/waveform/samples key)."""
+    payload = json.loads(content_bytes.decode("utf-8"))
+    if isinstance(payload, dict):
+        for key in ("signal_data", "signal", "waveform", "samples", "data"):
+            if key in payload and payload[key] is not None:
+                payload = payload[key]
+                break
+        else:
+            raise ValueError("JSON ECG file must contain a numeric array or a 'signal'/'signal_data'/'waveform'/'samples' key.")
+    if not isinstance(payload, list) or not payload:
+        raise ValueError("JSON ECG payload does not contain numeric samples.")
+    return np.asarray(payload, dtype=np.float32)
+
+
+def _decode_raw_bytes(content: bytes, suffix: str) -> np.ndarray:
+    """Decode raw ECG file bytes according to file extension."""
+    if suffix in NON_SIGNAL_EXTENSIONS:
+        raise ValueError(
+            f"ECG signal prediction requires numeric waveform data (.csv, .txt, .dat, .hea, .npy, .json); "
+            f"'{suffix}' files are stored for visual clinical review only."
+        )
+    if suffix == ".npy":
+        return np.load(io.BytesIO(content), allow_pickle=False)
+    if suffix == ".json":
+        return _parse_json_ecg(content)
+    return _parse_text_ecg(content)
 
 
 def parse_ecg_file(
@@ -37,34 +68,23 @@ def parse_ecg_file(
     Handles:
       - 12-lead or single-lead CSV/TXT with or without headers
       - Comma, semicolon, tab, or space delimiters
-      - NumPy .npy files
+      - NumPy .npy files and JSON signal arrays
       - Raw floating-point streams
     """
     raw_data: Optional[np.ndarray] = None
 
-    # Handle file path
     if isinstance(source, (str, Path)):
         p = Path(source)
         if not p.is_file():
             raise FileNotFoundError(f"ECG file not found: {p}")
-        if p.suffix.lower() == ".npy":
-            raw_data = np.load(p)
-        else:
-            with open(p, "rb") as f:
-                content = f.read()
-            raw_data = _parse_text_ecg(content)
-
+        suffix = p.suffix.lower() or Path(filename).suffix.lower()
+        raw_data = _decode_raw_bytes(p.read_bytes(), suffix)
     elif isinstance(source, (bytes, bytearray)):
-        if filename.lower().endswith(".npy"):
-            raw_data = np.load(io.BytesIO(source))
-        else:
-            raw_data = _parse_text_ecg(source)
-
+        suffix = Path(filename).suffix.lower()
+        raw_data = _decode_raw_bytes(bytes(source), suffix)
     elif isinstance(source, io.BytesIO):
-        if filename.lower().endswith(".npy"):
-            raw_data = np.load(source)
-        else:
-            raw_data = _parse_text_ecg(source.getvalue())
+        suffix = Path(filename).suffix.lower()
+        raw_data = _decode_raw_bytes(source.getvalue(), suffix)
 
     if raw_data is None or raw_data.size == 0:
         raise ValueError("Could not parse numeric ECG samples from the provided data.")

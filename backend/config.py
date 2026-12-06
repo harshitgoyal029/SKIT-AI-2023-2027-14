@@ -13,7 +13,7 @@ _ENV_PATH = Path(__file__).resolve().parent / ".env"
 
 
 class Settings(BaseSettings):
-    """CardioXAI backend configuration — values come from .env file."""
+    """Hridaya Rakshak AI backend configuration — values come from .env file."""
 
     model_config = SettingsConfigDict(
         env_file=(_ENV_PATH, ".env"),

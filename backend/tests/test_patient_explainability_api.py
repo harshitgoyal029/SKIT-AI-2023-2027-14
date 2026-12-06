@@ -8,7 +8,7 @@ Validates function responses, schema formats matching ShapChart.jsx, and error h
 import pytest
 import mongomock
 from fastapi import HTTPException
-from patient_api import get_patient_explainability, get_global_shap_importance_api
+from patient_api import assess_patient, get_patient_explainability, get_global_shap_importance_api
 
 
 @pytest.fixture
@@ -81,3 +81,52 @@ class TestPatientExplainabilityApi:
         assert len(data["features"]) > 0
         assert data["features"][0]["importance_rank"] == 1
         assert data["model_name"] == "multimodal_fusion"
+
+    def test_get_explainability_handles_list_feature_contributions_fallback(self, mock_db):
+        """Regression test: list-formatted feature_contributions fallback must not crash .items()."""
+        mock_db["patients"].insert_one({
+            "patientId": "CVD-LIST-01",
+            "name": "List Fallback Patient",
+            "age": 55,
+            "gender": "Female",
+            "risk_score": 0.65,
+            "riskLevel": "High Risk",
+            "feature_contributions": [
+                {"feature": "ap_hi", "importance": 32.5},
+                {"feature": "age_years", "importance": 24.0},
+            ],
+            "top_contributing_features": ["ap_hi", "age_years"],
+        })
+
+        data = get_patient_explainability("CVD-LIST-01", db=mock_db)
+        assert data["patientId"] == "CVD-LIST-01"
+        assert len(data["features"]) == 2
+        assert data["features"][0]["feature"] == "ap_hi"
+        assert data["features"][0]["contribution"] == 32.5
+
+    def test_assess_patient_persists_shap_values_dict(self, mock_db):
+        """Regression test: assess_patient must normalize list feature_contributions into shap_values dict."""
+        mock_db["patients"].insert_one({
+            "patientId": "CVD-ASSESS-SHAP",
+            "name": "Assess SHAP Patient",
+            "age": 61,
+            "gender": "Male",
+            "bloodPressure": "152/94",
+            "cholesterol": 250,
+            "smoking": "Yes",
+            "diabetes": "No",
+        })
+
+        res = assess_patient("CVD-ASSESS-SHAP", db=mock_db)
+        assert res["patientId"] == "CVD-ASSESS-SHAP"
+        assert isinstance(res["feature_contributions"], list)
+
+        saved_pred = mock_db["prediction_results"].find_one({"patient_id": "CVD-ASSESS-SHAP"})
+        assert saved_pred is not None
+        assert isinstance(saved_pred["shap_values"], dict)
+        assert len(saved_pred["shap_values"]) > 0
+        assert len(saved_pred["waterfall_points"]) > 0
+
+        exp = get_patient_explainability("CVD-ASSESS-SHAP", db=mock_db)
+        assert len(exp["features"]) > 0
+        assert len(exp["waterfall_points"]) > 0

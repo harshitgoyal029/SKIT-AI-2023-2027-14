@@ -22,7 +22,7 @@ router = APIRouter(prefix="/api/data", tags=["Data Upload"])
 
 UPLOADS_DIR = Path(__file__).resolve().parent / "uploads"
 MAX_FILE_SIZE = 10 * 1024 * 1024  # 10 MB
-ECG_ALLOWED_EXTENSIONS = {".csv", ".txt", ".dat", ".hea", ".pdf", ".png", ".jpg", ".jpeg"}
+ECG_ALLOWED_EXTENSIONS = {".csv", ".txt", ".dat", ".hea", ".npy", ".json", ".pdf", ".png", ".jpg", ".jpeg"}
 
 
 # ── Schemas ──────────────────────────────────────────────────────
@@ -213,7 +213,7 @@ async def upload_ecg(
     user: dict = Depends(require_role(UserRole.patient, UserRole.doctor, UserRole.clinician, UserRole.lab_technician)),
     db: Database = Depends(get_db),
 ) -> dict:
-    """Upload an ECG signal file (CSV, TXT, DAT, HEA, PDF, or image)."""
+    """Upload an ECG signal file (CSV, TXT, DAT, HEA, NPY, JSON, PDF, or image)."""
     original_name = Path(file.filename or "ecg_upload").name
     suffix = Path(original_name).suffix.lower()
 

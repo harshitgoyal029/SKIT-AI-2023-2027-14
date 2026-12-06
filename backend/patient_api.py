@@ -5,6 +5,7 @@ Sprint 2(C): Full CRUD operations for clinical patients integrated with
 the DNN prediction engine and MongoDB persistence.
 """
 
+import logging
 import re
 from datetime import datetime, timezone
 from typing import Any, List, Optional, Union
@@ -19,6 +20,8 @@ from pymongo.errors import DuplicateKeyError
 from database import database as default_db, get_db, get_patient_by_identifier
 from ml_engine import predict_patient
 from models import Patient, PredictionResult, utcnow
+
+logger = logging.getLogger("hridaya_rakshak.patient_api")
 
 router = APIRouter(prefix="/api/patients", tags=["Patients"])
 
@@ -69,6 +72,43 @@ class MessageResponse(BaseModel):
 
 
 # ── Helper functions ─────────────────────────────────────────────
+
+
+def _contributions_to_shap_dict(contributions: Any) -> dict[str, float]:
+    """Normalize feature contributions from either dict or list[dict] into {feature: float}."""
+    if not contributions:
+        return {}
+    if isinstance(contributions, dict):
+        result: dict[str, float] = {}
+        for feat, val in contributions.items():
+            try:
+                result[str(feat)] = float(val)
+            except (TypeError, ValueError):
+                continue
+        return result
+    if isinstance(contributions, list):
+        result = {}
+        for item in contributions:
+            if not isinstance(item, dict):
+                continue
+            feat = item.get("feature") or item.get("feature_name") or item.get("name")
+            if not feat:
+                continue
+            raw_val = (
+                item.get("shap_value")
+                if item.get("shap_value") is not None
+                else item.get("signedValue")
+                if item.get("signedValue") is not None
+                else item.get("importance")
+                if item.get("importance") is not None
+                else item.get("contribution", 0.0)
+            )
+            try:
+                result[str(feat)] = float(raw_val)
+            except (TypeError, ValueError):
+                continue
+        return result
+    return {}
 
 
 def _serialize_patient(doc: dict) -> dict:
@@ -148,19 +188,22 @@ def create_patient(
     # Also log prediction in prediction_results collection if assessment succeeded
     if assessment and assessment.get("risk_score") is not None:
         try:
+            shap_dict = _contributions_to_shap_dict(assessment.get("feature_contributions"))
             pred_record = PredictionResult(
                 patient_id=str(insert_result.inserted_id),
                 model_name="clinical_dnn",
                 model_version="1.0.0",
                 risk_score=assessment["risk_score"],
                 predicted_label=assessment["predicted_label"],
+                shap_values=shap_dict or None,
                 top_contributing_features=assessment.get("top_contributing_features", []),
             )
-            db["prediction_results"].insert_one(
-                pred_record.model_dump(by_alias=True, exclude={"id"})
-            )
-        except Exception:
-            pass
+            pred_dict = pred_record.model_dump(by_alias=True, exclude={"id"})
+            pred_dict["risk_level"] = assessment.get("risk_level")
+            pred_dict["feature_contributions"] = assessment.get("feature_contributions", [])
+            db["prediction_results"].insert_one(pred_dict)
+        except Exception as exc:
+            logger.warning("Failed to persist initial prediction for patient '%s': %s", patient_id_clean, exc)
 
     return _serialize_patient(patient_dict)
 
@@ -318,7 +361,7 @@ def assess_patient(
     # Save to prediction_results with granular SHAP attributions
     try:
         from database import save_prediction_explanation
-        shap_dict = assessment.get("feature_contributions", {})
+        shap_dict = _contributions_to_shap_dict(assessment.get("feature_contributions"))
         waterfall_list = [
             {"step": i, "feature": feat, "contribution": val, "running_score": round(assessment["risk_score"] * ((i + 1) / max(len(shap_dict), 1)), 3)}
             for i, (feat, val) in enumerate(shap_dict.items())
@@ -328,10 +371,12 @@ def assess_patient(
             "model_version": "1.0.0",
             "modality": "clinical",
             "risk_score": assessment["risk_score"],
+            "risk_level": assessment["risk_level"],
             "predicted_label": assessment["predicted_label"],
             "confidence_score": 0.88,
             "base_value": 0.35,
             "shap_values": shap_dict,
+            "feature_contributions": assessment.get("feature_contributions", []),
             "top_contributing_features": assessment.get("top_contributing_features", []),
             "waterfall_points": waterfall_list,
         }
@@ -340,8 +385,8 @@ def assess_patient(
             prediction_data=pred_data,
             db=db,
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Failed to save SHAP explanation for patient '%s': %s", identifier, exc)
 
     return {
         "patientId": patient.get("patientId"),
@@ -397,12 +442,15 @@ def get_patient_explainability(
     explanation = get_patient_latest_explanation(pid, db=db)
 
     if not explanation:
-        contributions = patient.get("feature_contributions") or {}
-        shap_values = contributions
+        shap_values = _contributions_to_shap_dict(patient.get("feature_contributions"))
         waterfall = []
         base_value = 0.35
     else:
-        shap_values = explanation.get("shap_values") or {}
+        shap_values = _contributions_to_shap_dict(
+            explanation.get("shap_values")
+            or explanation.get("feature_contributions")
+            or patient.get("feature_contributions")
+        )
         waterfall = explanation.get("waterfall_points") or []
         base_value = explanation.get("base_value", 0.35)
 
@@ -435,7 +483,7 @@ def get_patient_explainability(
 
 # ── Standalone App Fallback ──────────────────────────────────────
 # Allows running directly via `uvicorn patient_api:app` if started independently.
-app = FastAPI(title="CVD-XAI Patient API")
+app = FastAPI(title="Hridaya Rakshak AI Patient API")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],

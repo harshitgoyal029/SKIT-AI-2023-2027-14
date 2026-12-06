@@ -6,6 +6,7 @@ Sprint 3(B): ECG prediction engine (Pan-Tompkins, Butterworth filter,
 biomarker extraction, rhythm classification) and Multimodal Fusion API.
 """
 
+import logging
 import uuid
 from pathlib import Path
 from typing import Optional, Union
@@ -28,6 +29,8 @@ from ecg_engine import (
     predict_multimodal,
     preprocess_ecg,
 )
+
+logger = logging.getLogger("hridaya_rakshak.predict")
 
 router = APIRouter(prefix="/api/predict", tags=["Prediction"])
 
@@ -187,29 +190,43 @@ class MultimodalPredictionResponse(BaseModel):
 # ── Internal Helpers ─────────────────────────────────────────────
 
 
-def _get_or_run_ecg_prediction(rec: dict, db: Database) -> ECGPredictionResponse:
-    """Helper to retrieve an existing cached prediction or run inference on an ECG recording."""
-    rec_id_str = str(rec["_id"])
-    existing = db["prediction_results"].find_one(
-        {"ecg_recording_id": rec_id_str},
-        sort=[("created_at", -1)],
-    )
-    if existing and existing.get("metrics"):
-        return ECGPredictionResponse(
-            model_name=existing.get("model_name", "ecg_cnn_bilstm"),
-            model_version=existing.get("model_version", "1.0.0"),
-            risk_score=existing["risk_score"],
-            predicted_label=existing["predicted_label"],
-            risk_level=existing.get("risk_level", "Moderate Risk"),
-            heart_rate_bpm=existing.get("heart_rate_bpm", 72.0),
-            rhythm_classification=existing.get("rhythm_classification", "Normal Sinus Rhythm"),
-            clinical_findings=existing.get("clinical_findings", []),
-            risk_factors=existing.get("risk_factors", []),
-            lead_contributions=[LeadContribution(**c) for c in existing.get("lead_contributions", [])],
-            metrics=ECGBiomarkers(**existing["metrics"]),
-            ecg_recording_id=rec_id_str,
-            prediction_id=str(existing["_id"]),
-        )
+def _resolve_target_patient_id(requested_patient_id: Optional[str], user: dict) -> str:
+    """Resolve target patient ID, honoring clinical overrides only for staff roles."""
+    caller_role = user.get("role")
+    if requested_patient_id and caller_role in (
+        UserRole.doctor,
+        UserRole.clinician,
+        UserRole.lab_technician,
+        UserRole.admin,
+    ):
+        return requested_patient_id
+    return str(user["_id"])
+
+
+def _resolve_ecg_source(
+    signal_data: Optional[list],
+    ecg_recording_id: Optional[str],
+    target_patient_id: str,
+    db: Database,
+) -> tuple[Union[Path, np.ndarray], str, Optional[str]]:
+    """Resolve ECG inference input from raw signal data, recording ID, or latest patient upload."""
+    if signal_data is not None and len(signal_data) > 0:
+        return np.array(signal_data, dtype=np.float32), "streamed_signal.csv", None
+
+    if ecg_recording_id:
+        rec = db["ecg_recordings"].find_one({"_id": _oid(ecg_recording_id)})
+        if not rec:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"ECG recording '{ecg_recording_id}' not found.",
+            )
+    else:
+        rec = db["ecg_recordings"].find_one({"patient_id": target_patient_id}, sort=[("uploaded_at", -1)])
+        if not rec:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="No ECG data provided and no previous ECG recordings found for this patient.",
+            )
 
     storage_path = Path(rec["storage_path"])
     if not storage_path.is_file():
@@ -217,22 +234,31 @@ def _get_or_run_ecg_prediction(rec: dict, db: Database) -> ECGPredictionResponse
             status_code=status.HTTP_404_NOT_FOUND,
             detail="ECG recording file is missing on disk.",
         )
+    return storage_path, rec.get("original_name", "ecg.csv"), str(rec["_id"])
 
-    result = predict_ecg(
-        storage_path,
-        filename=rec.get("original_name", "ecg.csv"),
-        fs=rec.get("sampling_rate_hz", 500),
-    )
 
+def _persist_ecg_prediction(
+    result: dict,
+    target_patient_id: str,
+    ecg_recording_id: Optional[str],
+    db: Database,
+) -> Optional[str]:
+    """Save an ECG prediction result and update the source ecg_recordings status."""
     prediction_id = None
     try:
+        lead_shap = {
+            f"Lead {c['lead']}": float(c["contribution"])
+            for c in result.get("lead_contributions", [])
+            if isinstance(c, dict) and "lead" in c and "contribution" in c
+        }
         prediction = PredictionResult(
-            patient_id=rec["patient_id"],
-            ecg_recording_id=rec_id_str,
+            patient_id=target_patient_id,
+            ecg_recording_id=ecg_recording_id,
             model_name="ecg_cnn_bilstm",
             model_version="1.0.0",
             risk_score=result["risk_score"],
             predicted_label=result["predicted_label"],
+            shap_values=lead_shap or None,
             top_contributing_features=[
                 f"{c['lead']} lead" for c in result.get("lead_contributions", [])[:5]
             ],
@@ -248,36 +274,75 @@ def _get_or_run_ecg_prediction(rec: dict, db: Database) -> ECGPredictionResponse
         res = db["prediction_results"].insert_one(pred_dict)
         prediction_id = str(res.inserted_id)
 
-        db["ecg_recordings"].update_one(
-            {"_id": rec["_id"]},
-            {
-                "$set": {
-                    "processing_status": "completed",
-                    "processing_message": "Analysis and prediction complete",
-                    "latest_prediction_id": prediction_id,
-                    "risk_score": result["risk_score"],
-                    "risk_level": result["risk_level"],
-                }
-            },
-        )
-    except Exception:
-        pass
+        if ecg_recording_id:
+            db["ecg_recordings"].update_one(
+                {"_id": _oid(ecg_recording_id)},
+                {
+                    "$set": {
+                        "processing_status": "completed",
+                        "processing_message": "Analysis and prediction complete",
+                        "latest_prediction_id": prediction_id,
+                        "risk_score": result["risk_score"],
+                        "risk_level": result["risk_level"],
+                    }
+                },
+            )
+    except Exception as exc:
+        logger.warning("Failed to persist ECG prediction: %s", exc)
+    return prediction_id
 
+
+def _build_ecg_response(
+    result: dict,
+    ecg_recording_id: Optional[str],
+    prediction_id: Optional[str],
+) -> ECGPredictionResponse:
+    """Format an ECG prediction output dictionary into ECGPredictionResponse."""
     return ECGPredictionResponse(
-        model_name=result["model_name"],
-        model_version=result["model_version"],
+        model_name=result.get("model_name", "ecg_cnn_bilstm"),
+        model_version=result.get("model_version", "1.0.0"),
         risk_score=result["risk_score"],
         predicted_label=result["predicted_label"],
-        risk_level=result["risk_level"],
-        heart_rate_bpm=result["heart_rate_bpm"],
-        rhythm_classification=result["rhythm_classification"],
-        clinical_findings=result["clinical_findings"],
-        risk_factors=result["risk_factors"],
-        lead_contributions=[LeadContribution(**c) for c in result["lead_contributions"]],
+        risk_level=result.get("risk_level", "Moderate Risk"),
+        heart_rate_bpm=result.get("heart_rate_bpm", 72.0),
+        rhythm_classification=result.get("rhythm_classification", "Normal Sinus Rhythm"),
+        clinical_findings=result.get("clinical_findings", []),
+        risk_factors=result.get("risk_factors", []),
+        lead_contributions=[LeadContribution(**c) for c in result.get("lead_contributions", [])],
         metrics=ECGBiomarkers(**result["metrics"]),
-        ecg_recording_id=rec_id_str,
+        ecg_recording_id=ecg_recording_id,
         prediction_id=prediction_id,
     )
+
+
+def _get_or_run_ecg_prediction(rec: dict, db: Database) -> ECGPredictionResponse:
+    """Helper to retrieve an existing cached prediction or run inference on an ECG recording."""
+    rec_id_str = str(rec["_id"])
+    existing = db["prediction_results"].find_one(
+        {"ecg_recording_id": rec_id_str},
+        sort=[("created_at", -1)],
+    )
+    if existing and existing.get("metrics"):
+        return _build_ecg_response(existing, rec_id_str, str(existing["_id"]))
+
+    storage_path = Path(rec["storage_path"])
+    if not storage_path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="ECG recording file is missing on disk.",
+        )
+
+    try:
+        result = predict_ecg(
+            storage_path,
+            filename=rec.get("original_name", "ecg.csv"),
+            fs=rec.get("sampling_rate_hz", 500),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+    prediction_id = _persist_ecg_prediction(result, rec["patient_id"], rec_id_str, db)
+    return _build_ecg_response(result, rec_id_str, prediction_id)
 
 
 # ── Clinical Endpoints ───────────────────────────────────────────
@@ -315,6 +380,11 @@ def predict_clinical(
     # Save to database (non-blocking)
     prediction_id = None
     try:
+        shap_dict = {
+            c["feature"]: float(c["importance"])
+            for c in result.get("feature_contributions", [])
+            if isinstance(c, dict) and "feature" in c and "importance" in c
+        }
         prediction = PredictionResult(
             patient_id=str(user["_id"]),
             clinical_record_id=body.clinical_record_id,
@@ -322,6 +392,7 @@ def predict_clinical(
             model_version="1.0.0",
             risk_score=result["risk_score"],
             predicted_label=result["predicted_label"],
+            shap_values=shap_dict or None,
             top_contributing_features=[
                 c["feature"] for c in result["feature_contributions"][:5]
             ],
@@ -331,8 +402,8 @@ def predict_clinical(
         pred_dict["risk_level"] = result.get("risk_level", "Moderate Risk")
         insert_result = db["prediction_results"].insert_one(pred_dict)
         prediction_id = str(insert_result.inserted_id)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Failed to persist clinical prediction: %s", exc)
 
     return PredictionResponse(
         risk_score=result["risk_score"],
@@ -355,130 +426,45 @@ def predict_ecg_endpoint(
     db: Database = Depends(get_db),
 ) -> ECGPredictionResponse:
     """Predict cardiovascular abnormality risk from ECG signal data or stored ECG recording."""
-    caller_role = user.get("role")
-    if body.patient_id and caller_role in (UserRole.doctor, UserRole.clinician, UserRole.lab_technician, UserRole.admin):
-        target_patient_id = body.patient_id
-    else:
-        target_patient_id = str(user["_id"])
+    target_patient_id = _resolve_target_patient_id(body.patient_id, user)
+    ecg_source, filename, ecg_recording_id = _resolve_ecg_source(
+        body.signal_data, body.ecg_recording_id, target_patient_id, db
+    )
 
-    ecg_recording_id = None
-    filename = "ecg_signal.csv"
-
-    if body.signal_data is not None and len(body.signal_data) > 0:
-        signal_arr = np.array(body.signal_data, dtype=np.float32)
-        ecg_source = signal_arr
-        filename = "streamed_signal.csv"
-    elif body.ecg_recording_id:
-        rec = db["ecg_recordings"].find_one({"_id": _oid(body.ecg_recording_id)})
-        if not rec:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"ECG recording '{body.ecg_recording_id}' not found.",
-            )
-        storage_path = Path(rec["storage_path"])
-        if not storage_path.is_file():
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="ECG file is no longer available on disk.",
-            )
-        ecg_source = storage_path
-        filename = rec.get("original_name", "ecg.csv")
-        ecg_recording_id = str(rec["_id"])
-    else:
-        # Fall back to patient's most recent uploaded ECG recording
-        rec = db["ecg_recordings"].find_one({"patient_id": target_patient_id}, sort=[("uploaded_at", -1)])
-        if not rec:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="No ECG data provided and no previous ECG recordings found for this patient.",
-            )
-        storage_path = Path(rec["storage_path"])
-        if not storage_path.is_file():
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="ECG recording file is missing on disk.",
-            )
-        ecg_source = storage_path
-        filename = rec.get("original_name", "ecg.csv")
-        ecg_recording_id = str(rec["_id"])
-
-    # Run inference
     try:
         result = predict_ecg(ecg_source, filename=filename, fs=body.sampling_rate_hz)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        )
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"ECG Prediction failed: {exc}",
         )
 
-    # Persist in DB
-    prediction_id = None
-    try:
-        prediction = PredictionResult(
-            patient_id=target_patient_id,
-            ecg_recording_id=ecg_recording_id,
-            model_name="ecg_cnn_bilstm",
-            model_version="1.0.0",
-            risk_score=result["risk_score"],
-            predicted_label=result["predicted_label"],
-            top_contributing_features=[
-                f"{c['lead']} lead" for c in result.get("lead_contributions", [])[:5]
-            ],
-        )
-        pred_dict = prediction.model_dump(by_alias=True, exclude={"id"})
-        pred_dict["risk_level"] = result["risk_level"]
-        pred_dict["clinical_findings"] = result.get("clinical_findings", [])
-        pred_dict["risk_factors"] = result.get("risk_factors", [])
-        pred_dict["lead_contributions"] = result.get("lead_contributions", [])
-        pred_dict["metrics"] = result.get("metrics", {})
-        pred_dict["heart_rate_bpm"] = result.get("heart_rate_bpm", 72.0)
-        pred_dict["rhythm_classification"] = result.get("rhythm_classification", "Normal Sinus Rhythm")
-        insert_result = db["prediction_results"].insert_one(pred_dict)
-        prediction_id = str(insert_result.inserted_id)
-
-        if ecg_recording_id:
-            db["ecg_recordings"].update_one(
-                {"_id": _oid(ecg_recording_id)},
-                {
-                    "$set": {
-                        "processing_status": "completed",
-                        "processing_message": "Analysis and prediction complete",
-                        "latest_prediction_id": prediction_id,
-                        "risk_score": result["risk_score"],
-                        "risk_level": result["risk_level"],
-                    }
-                },
-            )
-    except Exception:
-        pass
-
-    return ECGPredictionResponse(
-        model_name=result["model_name"],
-        model_version=result["model_version"],
-        risk_score=result["risk_score"],
-        predicted_label=result["predicted_label"],
-        risk_level=result["risk_level"],
-        heart_rate_bpm=result["heart_rate_bpm"],
-        rhythm_classification=result["rhythm_classification"],
-        clinical_findings=result["clinical_findings"],
-        risk_factors=result["risk_factors"],
-        lead_contributions=[LeadContribution(**c) for c in result["lead_contributions"]],
-        metrics=ECGBiomarkers(**result["metrics"]),
-        ecg_recording_id=ecg_recording_id,
-        prediction_id=prediction_id,
-    )
+    prediction_id = _persist_ecg_prediction(result, target_patient_id, ecg_recording_id, db)
+    return _build_ecg_response(result, ecg_recording_id, prediction_id)
 
 
 @router.post("/ecg/upload", response_model=ECGPredictionResponse, status_code=status.HTTP_201_CREATED)
 async def predict_ecg_upload(
     file: UploadFile = File(...),
-    sampling_rate_hz: int = Form(default=500),
-    lead_count: int = Form(default=12),
+    sampling_rate_hz: int = Form(default=500, ge=100, le=2000),
+    lead_count: int = Form(default=12, ge=1, le=12),
+    duration_seconds: Optional[float] = Form(default=None, gt=0, le=3600),
     patient_id: Optional[str] = Form(default=None),
     user: dict = Depends(require_role(UserRole.patient, UserRole.doctor, UserRole.clinician, UserRole.lab_technician)),
     db: Database = Depends(get_db),
 ) -> ECGPredictionResponse:
     """Directly upload an ECG file, store it, run prediction, and return biomarkers & risk score."""
+    if lead_count not in {1, 3, 6, 12}:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Lead count must be 1, 3, 6, or 12.",
+        )
+
     original_name = Path(file.filename or "ecg_upload.csv").name
     suffix = Path(original_name).suffix.lower()
 
@@ -495,11 +481,7 @@ async def predict_ecg_upload(
             detail="File must be between 1 byte and 10 MB.",
         )
 
-    caller_role = user.get("role")
-    if patient_id and caller_role in (UserRole.doctor, UserRole.clinician, UserRole.lab_technician, UserRole.admin):
-        target_patient_id = patient_id
-    else:
-        target_patient_id = str(user["_id"])
+    target_patient_id = _resolve_target_patient_id(patient_id, user)
 
     # Store file to disk
     stored_name = f"{uuid.uuid4()}{suffix}"
@@ -518,6 +500,7 @@ async def predict_ecg_upload(
         size_bytes=len(content),
         sampling_rate_hz=sampling_rate_hz,
         lead_count=lead_count,
+        duration_seconds=duration_seconds,
         processing_status="processing",
         processing_message="Analysis in progress",
     )
@@ -529,6 +512,15 @@ async def predict_ecg_upload(
     # Run inference
     try:
         result = predict_ecg(destination, filename=original_name, fs=sampling_rate_hz)
+    except ValueError as exc:
+        db["ecg_recordings"].update_one(
+            {"_id": insert_res.inserted_id},
+            {"$set": {"processing_status": "failed", "processing_message": str(exc)}},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        )
     except Exception as exc:
         db["ecg_recordings"].update_one(
             {"_id": insert_res.inserted_id},
@@ -539,62 +531,8 @@ async def predict_ecg_upload(
             detail=f"ECG Prediction failed: {exc}",
         )
 
-    # Store prediction result
-    prediction_id = None
-    try:
-        prediction = PredictionResult(
-            patient_id=target_patient_id,
-            ecg_recording_id=ecg_recording_id,
-            model_name="ecg_cnn_bilstm",
-            model_version="1.0.0",
-            risk_score=result["risk_score"],
-            predicted_label=result["predicted_label"],
-            top_contributing_features=[
-                f"{c['lead']} lead" for c in result.get("lead_contributions", [])[:5]
-            ],
-        )
-        pred_dict = prediction.model_dump(by_alias=True, exclude={"id"})
-        pred_dict["risk_level"] = result["risk_level"]
-        pred_dict["clinical_findings"] = result.get("clinical_findings", [])
-        pred_dict["risk_factors"] = result.get("risk_factors", [])
-        pred_dict["lead_contributions"] = result.get("lead_contributions", [])
-        pred_dict["metrics"] = result.get("metrics", {})
-        pred_dict["heart_rate_bpm"] = result.get("heart_rate_bpm", 72.0)
-        pred_dict["rhythm_classification"] = result.get("rhythm_classification", "Normal Sinus Rhythm")
-        res = db["prediction_results"].insert_one(pred_dict)
-        prediction_id = str(res.inserted_id)
-
-        # Update ecg_recordings status
-        db["ecg_recordings"].update_one(
-            {"_id": insert_res.inserted_id},
-            {
-                "$set": {
-                    "processing_status": "completed",
-                    "processing_message": "Analysis and prediction complete",
-                    "latest_prediction_id": prediction_id,
-                    "risk_score": result["risk_score"],
-                    "risk_level": result["risk_level"],
-                }
-            },
-        )
-    except Exception:
-        pass
-
-    return ECGPredictionResponse(
-        model_name=result["model_name"],
-        model_version=result["model_version"],
-        risk_score=result["risk_score"],
-        predicted_label=result["predicted_label"],
-        risk_level=result["risk_level"],
-        heart_rate_bpm=result["heart_rate_bpm"],
-        rhythm_classification=result["rhythm_classification"],
-        clinical_findings=result["clinical_findings"],
-        risk_factors=result["risk_factors"],
-        lead_contributions=[LeadContribution(**c) for c in result["lead_contributions"]],
-        metrics=ECGBiomarkers(**result["metrics"]),
-        ecg_recording_id=ecg_recording_id,
-        prediction_id=prediction_id,
-    )
+    prediction_id = _persist_ecg_prediction(result, target_patient_id, ecg_recording_id, db)
+    return _build_ecg_response(result, ecg_recording_id, prediction_id)
 
 
 @router.post("/multimodal", response_model=MultimodalPredictionResponse)
@@ -604,51 +542,10 @@ def predict_multimodal_endpoint(
     db: Database = Depends(get_db),
 ) -> MultimodalPredictionResponse:
     """Multimodal prediction combining clinical measurements and ECG electrophysiology."""
-    caller_role = user.get("role")
-    if body.patient_id and caller_role in (UserRole.doctor, UserRole.clinician, UserRole.lab_technician, UserRole.admin):
-        target_patient_id = body.patient_id
-    else:
-        target_patient_id = str(user["_id"])
-
-    ecg_recording_id = None
-    filename = "ecg_signal.csv"
-
-    if body.signal_data is not None and len(body.signal_data) > 0:
-        signal_arr = np.array(body.signal_data, dtype=np.float32)
-        ecg_source = signal_arr
-        filename = "streamed_signal.csv"
-    elif body.ecg_recording_id:
-        rec = db["ecg_recordings"].find_one({"_id": _oid(body.ecg_recording_id)})
-        if not rec:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"ECG recording '{body.ecg_recording_id}' not found.",
-            )
-        storage_path = Path(rec["storage_path"])
-        if not storage_path.is_file():
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="ECG recording file is missing on disk.",
-            )
-        ecg_source = storage_path
-        filename = rec.get("original_name", "ecg.csv")
-        ecg_recording_id = str(rec["_id"])
-    else:
-        rec = db["ecg_recordings"].find_one({"patient_id": target_patient_id}, sort=[("uploaded_at", -1)])
-        if not rec:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="No ECG data provided and no previous ECG recordings found for this patient.",
-            )
-        storage_path = Path(rec["storage_path"])
-        if not storage_path.is_file():
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="ECG recording file is missing on disk.",
-            )
-        ecg_source = storage_path
-        filename = rec.get("original_name", "ecg.csv")
-        ecg_recording_id = str(rec["_id"])
+    target_patient_id = _resolve_target_patient_id(body.patient_id, user)
+    ecg_source, filename, ecg_recording_id = _resolve_ecg_source(
+        body.signal_data, body.ecg_recording_id, target_patient_id, db
+    )
 
     try:
         result = predict_multimodal(
@@ -656,6 +553,11 @@ def predict_multimodal_endpoint(
             ecg_source=ecg_source,
             filename=filename,
             fs=body.sampling_rate_hz,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
         )
     except Exception as exc:
         raise HTTPException(
@@ -681,8 +583,8 @@ def predict_multimodal_endpoint(
         pred_dict["modality_breakdown"] = result.get("modality_breakdown", {})
         res = db["prediction_results"].insert_one(pred_dict)
         prediction_id = str(res.inserted_id)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Failed to persist multimodal prediction: %s", exc)
 
     return MultimodalPredictionResponse(
         model_name=result["model_name"],
@@ -806,17 +708,24 @@ def predict_registered_patient(
     # Persist prediction in DB
     prediction_id = None
     try:
+        shap_dict = {
+            c["feature"]: float(c["importance"])
+            for c in result.get("feature_contributions", [])
+            if isinstance(c, dict) and "feature" in c and "importance" in c
+        }
         pred_record = PredictionResult(
             patient_id=str(patient["_id"]),
             model_name="clinical_dnn",
             model_version="1.0.0",
             risk_score=result["risk_score"],
             predicted_label=result["predicted_label"],
+            shap_values=shap_dict or None,
             top_contributing_features=result.get("top_contributing_features", []),
         )
-        insert_res = db["prediction_results"].insert_one(
-            pred_record.model_dump(by_alias=True, exclude={"id"})
-        )
+        pred_dict = pred_record.model_dump(by_alias=True, exclude={"id"})
+        pred_dict["risk_level"] = result["risk_level"]
+        pred_dict["feature_contributions"] = result.get("feature_contributions", [])
+        insert_res = db["prediction_results"].insert_one(pred_dict)
         prediction_id = str(insert_res.inserted_id)
 
         # Update patient document with latest assessment

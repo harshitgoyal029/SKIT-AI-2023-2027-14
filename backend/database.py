@@ -16,7 +16,7 @@ from pymongo.errors import (
 
 from config import settings
 
-logger = logging.getLogger("cvd_xai.database")
+logger = logging.getLogger("hridaya_rakshak.database")
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -472,12 +472,14 @@ def save_prediction_explanation(
         "model_version": prediction_data.get("model_version", "1.0.0"),
         "modality": prediction_data.get("modality", "clinical"),
         "risk_score": float(prediction_data.get("risk_score", 0.0)),
+        "risk_level": prediction_data.get("risk_level"),
         "predicted_label": prediction_data.get("predicted_label", "low_risk"),
         "confidence_score": prediction_data.get("confidence_score"),
         "base_value": prediction_data.get("base_value"),
         "expected_value": prediction_data.get("expected_value"),
         "shap_values": prediction_data.get("shap_values", {}),
         "lime_values": prediction_data.get("lime_values", {}),
+        "feature_contributions": prediction_data.get("feature_contributions", []),
         "top_contributing_features": prediction_data.get("top_contributing_features", []),
         "waterfall_points": prediction_data.get("waterfall_points", []),
         "created_at": datetime.now(timezone.utc),
