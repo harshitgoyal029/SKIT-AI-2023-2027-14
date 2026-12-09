@@ -132,6 +132,10 @@ const DataUpload = () => {
                 body: payload,
             });
 
+            if (!data?.id) {
+                throw new Error("Clinical upload response did not include a record ID.");
+            }
+
             setSuccessMessage(`Clinical data saved (Record ID: ${data.id}).`);
             await fetchHistory();
         } catch (err) {
@@ -189,6 +193,10 @@ const DataUpload = () => {
                 method: "POST",
                 body: formData,
             });
+
+            if (!data?.id || !data?.original_name) {
+                throw new Error("ECG upload response is missing the recording details.");
+            }
 
             setSuccessMessage(`ECG file '${data.original_name}' uploaded (Record ID: ${data.id}).`);
             setSelectedFile(null);
