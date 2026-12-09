@@ -13,6 +13,8 @@ const DoctorDashboardView = ({ patient, currentUser }) => {
     const [loadingPatients, setLoadingPatients] = useState(false);
     const [patientError, setPatientError] = useState("");
     const [explainability, setExplainability] = useState(null);
+    const [explainabilityLoading, setExplainabilityLoading] = useState(false);
+    const [explainabilityError, setExplainabilityError] = useState("");
     const [assessmentLoading, setAssessmentLoading] = useState(false);
     const [assessmentError, setAssessmentError] = useState("");
     const [explanationRefresh, setExplanationRefresh] = useState(0);
@@ -56,10 +58,28 @@ const DoctorDashboardView = ({ patient, currentUser }) => {
     useEffect(() => {
         let active = true;
         setExplainability(null);
-        if (!activePatientId) return () => { active = false; };
+        setExplainabilityError("");
+        if (!activePatientId) {
+            setExplainabilityLoading(false);
+            return () => { active = false; };
+        }
+
+        setExplainabilityLoading(true);
         apiRequest(`/api/patients/${encodeURIComponent(activePatientId)}/explainability`)
-            .then((data) => { if (active) setExplainability(data); })
-            .catch(() => { if (active) setExplainability(null); });
+            .then((data) => {
+                if (!Array.isArray(data?.features)) {
+                    throw new Error("Explainability API returned an unexpected response.");
+                }
+                if (active) setExplainability(data);
+            })
+            .catch((error) => {
+                if (!active) return;
+                setExplainability(null);
+                setExplainabilityError(error.message || "Explainability data could not be loaded.");
+            })
+            .finally(() => {
+                if (active) setExplainabilityLoading(false);
+            });
         return () => { active = false; };
     }, [activePatientId, explanationRefresh]);
 
@@ -264,6 +284,11 @@ const DoctorDashboardView = ({ patient, currentUser }) => {
                         <p className="doctor-explainability-intro">
                             Stored feature attributions for the selected patient assessment, when available.
                         </p>
+                        {explainabilityLoading && <p role="status">Loading feature attributions…</p>}
+                        {explainabilityError && <p className="form-error" role="alert">{explainabilityError}</p>}
+                        {!explainabilityLoading && !explainabilityError && explainability?.features?.length === 0 && (
+                            <p>No stored feature attributions are available for this patient yet.</p>
+                        )}
                         <ShapChart features={dashboardData.explainability.topFeatures} method={dashboardData.explainability.method} />
                     </div>
                 </div>
