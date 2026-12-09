@@ -293,7 +293,7 @@ const DataUpload = () => {
                                 type="number"
                                 name="age"
                                 min="1"
-                                max="120"
+                                max="150"
                                 placeholder="e.g. 54"
                                 value={clinicalForm.age}
                                 onChange={handleClinicalChange}
@@ -314,6 +314,8 @@ const DataUpload = () => {
                             <input
                                 type="number"
                                 name="resting_bp"
+                                min="0"
+                                max="300"
                                 placeholder="e.g. 138"
                                 value={clinicalForm.resting_bp}
                                 onChange={handleClinicalChange}
@@ -326,6 +328,8 @@ const DataUpload = () => {
                             <input
                                 type="number"
                                 name="cholesterol"
+                                min="0"
+                                max="1000"
                                 placeholder="e.g. 215"
                                 value={clinicalForm.cholesterol}
                                 onChange={handleClinicalChange}
@@ -338,6 +342,8 @@ const DataUpload = () => {
                             <input
                                 type="number"
                                 name="max_heart_rate"
+                                min="0"
+                                max="300"
                                 placeholder="e.g. 150"
                                 value={clinicalForm.max_heart_rate}
                                 onChange={handleClinicalChange}
@@ -367,6 +373,8 @@ const DataUpload = () => {
                             <label>ST Depression (mm)</label>
                             <input
                                 type="number"
+                                min="-10"
+                                max="10"
                                 step="0.1"
                                 name="st_depression"
                                 placeholder="e.g. 1.2"
@@ -442,6 +450,8 @@ const DataUpload = () => {
                                 <label>Sampling Rate (Hz)</label>
                                 <input
                                     type="number"
+                                    min="100"
+                                    max="2000"
                                     value={ecgSamplingRate}
                                     onChange={(e) => setEcgSamplingRate(Number(e.target.value))}
                                 />
@@ -461,6 +471,8 @@ const DataUpload = () => {
                                 <label>Duration (Seconds)</label>
                                 <input
                                     type="number"
+                                    min="0.1"
+                                    max="3600"
                                     step="0.5"
                                     value={ecgDuration}
                                     onChange={(e) => setEcgDuration(Number(e.target.value))}
