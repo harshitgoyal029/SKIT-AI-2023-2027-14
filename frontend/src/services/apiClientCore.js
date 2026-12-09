@@ -17,6 +17,36 @@ const parseResponse = async (response) => {
     return text ? { message: text } : null;
 };
 
+const formatApiError = (data, status) => {
+    const detail = data?.detail ?? data?.message;
+
+    if (typeof detail === "string" && detail.trim()) {
+        return detail;
+    }
+
+    if (Array.isArray(detail)) {
+        const messages = detail
+            .map((item) => {
+                if (typeof item === "string") return item;
+                const location = Array.isArray(item?.loc)
+                    ? item.loc.filter((part) => part !== "body").join(" → ")
+                    : "";
+                const message = item?.msg || item?.message;
+                return [location, message].filter(Boolean).join(": ");
+            })
+            .filter(Boolean);
+
+        if (messages.length) return messages.join(" ");
+    }
+
+    if (detail && typeof detail === "object") {
+        const message = detail.message || detail.error;
+        if (typeof message === "string" && message.trim()) return message;
+    }
+
+    return `Request failed with status ${status}.`;
+};
+
 export const getStoredAccessToken = (storage) =>
     storage?.getItem("cvd_xai_access_token") || storage?.getItem("cvd_token") || null;
 
@@ -72,10 +102,7 @@ export const createApiClient = ({
         const data = await parseResponse(response);
 
         if (!response.ok) {
-            const message =
-                data?.detail ||
-                data?.message ||
-                `Request failed with status ${response.status}.`;
+            const message = formatApiError(data, response.status);
 
             if (response.status === 401) {
                 onUnauthorized();
