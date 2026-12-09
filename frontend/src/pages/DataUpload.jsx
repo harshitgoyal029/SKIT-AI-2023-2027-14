@@ -50,24 +50,35 @@ const DataUpload = () => {
 
         setHistoryLoading(true);
         setHistoryError("");
-        try {
-            const [clinicalData, ecgData] = await Promise.all([
-                apiRequest("/api/data/clinical"),
-                apiRequest("/api/data/ecg"),
-            ]);
+        const results = await Promise.allSettled([
+            apiRequest("/api/data/clinical"),
+            apiRequest("/api/data/ecg"),
+        ]);
+        const failures = [];
+        const labels = ["Clinical records", "ECG records"];
+        const setters = [setClinicalRecords, setEcgRecords];
 
-            setClinicalRecords(Array.isArray(clinicalData) ? clinicalData : []);
-            setEcgRecords(Array.isArray(ecgData) ? ecgData : []);
-        } catch (requestError) {
+        results.forEach((result, index) => {
+            if (result.status === "fulfilled" && Array.isArray(result.value)) {
+                setters[index](result.value);
+                return;
+            }
+
+            if (result.status === "fulfilled") {
+                failures.push(`${labels[index]} returned an unexpected response.`);
+                return;
+            }
+
+            const requestError = result.reason;
             const isFetchError = requestError?.name === "TypeError";
-            setHistoryError(
-                isFetchError
-                    ? "The backend is not reachable. Check that the API server is running."
-                    : requestError.message || "Saved records could not be loaded."
-            );
-        } finally {
-            setHistoryLoading(false);
-        }
+            const message = isFetchError
+                ? "Backend is not reachable. Check that the API server is running."
+                : requestError?.message || "Request failed.";
+            failures.push(`${labels[index]}: ${message}`);
+        });
+
+        setHistoryError(failures.join(" "));
+        setHistoryLoading(false);
     }, [token]);
 
     useEffect(() => {
