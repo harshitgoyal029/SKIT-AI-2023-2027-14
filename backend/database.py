@@ -255,7 +255,7 @@ def get_collection_stats(db: Database | None = None) -> dict:
     collections = [
         "users", "patients", "patient_profiles", "health_profiles",
         "medical_documents", "clinical_records", "ecg_recordings",
-        "prediction_results",
+        "prediction_results", "medical_reports",
     ]
     stats = {}
     for name in collections:
