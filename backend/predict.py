@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 from pymongo.database import Database
 
 from auth import get_current_user, require_role
-from database import get_db
+from database import get_db, get_patient_by_identifier, resolve_patient_id_variants
 from ml_engine import clinical_model
 from models import ECGRecording, PredictionResult, UserRole, utcnow
 from ecg_engine import (
@@ -81,6 +81,15 @@ class ClinicalPredictionInput(BaseModel):
 class FeatureContribution(BaseModel):
     feature: str
     importance: float
+    shap_value: Optional[float] = None
+    direction: Optional[str] = None
+
+
+class LimeContribution(BaseModel):
+    feature: str
+    weight: float
+    importance: float
+    direction: str
 
 
 class PredictionResponse(BaseModel):
@@ -89,7 +98,11 @@ class PredictionResponse(BaseModel):
     risk_score: float = Field(description="Probability of CVD (0.0–1.0)")
     predicted_label: str = Field(description="'low_risk', 'moderate_risk', or 'high_risk'")
     risk_level: str = Field(description="Human-readable risk level")
+    base_value: Optional[float] = None
     feature_contributions: list[FeatureContribution]
+    shap_values: Optional[dict[str, float]] = None
+    lime_values: Optional[dict[str, float]] = None
+    lime_contributions: Optional[list[LimeContribution]] = None
     prediction_id: Optional[str] = Field(
         default=None,
         description="MongoDB ObjectId of the stored prediction (if DB is available)",
@@ -183,6 +196,8 @@ class MultimodalPredictionResponse(BaseModel):
     clinical_component: dict
     ecg_component: dict
     modality_breakdown: dict
+    shap_values: Optional[dict[str, float]] = None
+    lime_values: Optional[dict[str, float]] = None
     prediction_id: Optional[str] = None
     ecg_recording_id: Optional[str] = None
 
@@ -190,8 +205,12 @@ class MultimodalPredictionResponse(BaseModel):
 # ── Internal Helpers ─────────────────────────────────────────────
 
 
-def _resolve_target_patient_id(requested_patient_id: Optional[str], user: dict) -> str:
-    """Resolve target patient ID, honoring clinical overrides only for staff roles."""
+def _resolve_target_patient_id(
+    requested_patient_id: Optional[str],
+    user: dict,
+    db: Optional[Database] = None,
+) -> str:
+    """Resolve target patient ID, converting institutional patientId strings to MongoDB _id when needed."""
     caller_role = user.get("role")
     if requested_patient_id and caller_role in (
         UserRole.doctor,
@@ -199,7 +218,17 @@ def _resolve_target_patient_id(requested_patient_id: Optional[str], user: dict) 
         UserRole.lab_technician,
         UserRole.admin,
     ):
-        return requested_patient_id
+        req_id = requested_patient_id.strip()
+        if ObjectId.is_valid(req_id):
+            return req_id
+        if db is not None:
+            patient_doc = get_patient_by_identifier(req_id, db=db)
+            if patient_doc and patient_doc.get("_id") is not None:
+                return str(patient_doc["_id"])
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Patient '{requested_patient_id}' was not found.",
+        )
     return str(user["_id"])
 
 
@@ -221,7 +250,9 @@ def _resolve_ecg_source(
                 detail=f"ECG recording '{ecg_recording_id}' not found.",
             )
     else:
-        rec = db["ecg_recordings"].find_one({"patient_id": target_patient_id}, sort=[("uploaded_at", -1)])
+        variants = resolve_patient_id_variants(target_patient_id, db=db)
+        pid_filter = variants[0] if len(variants) == 1 else {"$in": variants}
+        rec = db["ecg_recordings"].find_one({"patient_id": pid_filter}, sort=[("uploaded_at", -1)])
         if not rec:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -379,12 +410,13 @@ def predict_clinical(
 
     # Save to database (non-blocking)
     prediction_id = None
+    shap_dict = result.get("shap_values") or {
+        c["feature"]: float(c.get("shap_value", c["importance"]))
+        for c in result.get("feature_contributions", [])
+        if isinstance(c, dict) and "feature" in c
+    }
+    lime_dict = result.get("lime_values") or {}
     try:
-        shap_dict = {
-            c["feature"]: float(c["importance"])
-            for c in result.get("feature_contributions", [])
-            if isinstance(c, dict) and "feature" in c and "importance" in c
-        }
         prediction = PredictionResult(
             patient_id=str(user["_id"]),
             clinical_record_id=body.clinical_record_id,
@@ -393,12 +425,15 @@ def predict_clinical(
             risk_score=result["risk_score"],
             predicted_label=result["predicted_label"],
             shap_values=shap_dict or None,
+            lime_values=lime_dict or None,
             top_contributing_features=[
                 c["feature"] for c in result["feature_contributions"][:5]
             ],
         )
         pred_dict = prediction.model_dump(by_alias=True, exclude={"id"})
         pred_dict["feature_contributions"] = result.get("feature_contributions", [])
+        pred_dict["lime_contributions"] = result.get("lime_contributions", [])
+        pred_dict["base_value"] = result.get("base_value")
         pred_dict["risk_level"] = result.get("risk_level", "Moderate Risk")
         insert_result = db["prediction_results"].insert_one(pred_dict)
         prediction_id = str(insert_result.inserted_id)
@@ -409,9 +444,15 @@ def predict_clinical(
         risk_score=result["risk_score"],
         predicted_label=result["predicted_label"],
         risk_level=result["risk_level"],
+        base_value=result.get("base_value"),
         feature_contributions=[
             FeatureContribution(**c) for c in result["feature_contributions"]
         ],
+        shap_values=shap_dict or None,
+        lime_values=lime_dict or None,
+        lime_contributions=[
+            LimeContribution(**c) for c in result.get("lime_contributions", [])
+        ] or None,
         prediction_id=prediction_id,
     )
 
@@ -426,7 +467,7 @@ def predict_ecg_endpoint(
     db: Database = Depends(get_db),
 ) -> ECGPredictionResponse:
     """Predict cardiovascular abnormality risk from ECG signal data or stored ECG recording."""
-    target_patient_id = _resolve_target_patient_id(body.patient_id, user)
+    target_patient_id = _resolve_target_patient_id(body.patient_id, user, db)
     ecg_source, filename, ecg_recording_id = _resolve_ecg_source(
         body.signal_data, body.ecg_recording_id, target_patient_id, db
     )
@@ -481,7 +522,7 @@ async def predict_ecg_upload(
             detail="File must be between 1 byte and 10 MB.",
         )
 
-    target_patient_id = _resolve_target_patient_id(patient_id, user)
+    target_patient_id = _resolve_target_patient_id(patient_id, user, db)
 
     # Store file to disk
     stored_name = f"{uuid.uuid4()}{suffix}"
@@ -542,7 +583,7 @@ def predict_multimodal_endpoint(
     db: Database = Depends(get_db),
 ) -> MultimodalPredictionResponse:
     """Multimodal prediction combining clinical measurements and ECG electrophysiology."""
-    target_patient_id = _resolve_target_patient_id(body.patient_id, user)
+    target_patient_id = _resolve_target_patient_id(body.patient_id, user, db)
     ecg_source, filename, ecg_recording_id = _resolve_ecg_source(
         body.signal_data, body.ecg_recording_id, target_patient_id, db
     )
@@ -574,6 +615,8 @@ def predict_multimodal_endpoint(
             model_version="1.0.0",
             risk_score=result["risk_score"],
             predicted_label=result["predicted_label"],
+            shap_values=result.get("shap_values") or None,
+            lime_values=result.get("lime_values") or None,
             top_contributing_features=result.get("clinical_component", {}).get("top_features", []),
         )
         pred_dict = prediction.model_dump(by_alias=True, exclude={"id"})
@@ -595,6 +638,8 @@ def predict_multimodal_endpoint(
         clinical_component=result["clinical_component"],
         ecg_component=result["ecg_component"],
         modality_breakdown=result["modality_breakdown"],
+        shap_values=result.get("shap_values"),
+        lime_values=result.get("lime_values"),
         prediction_id=prediction_id,
         ecg_recording_id=ecg_recording_id,
     )
@@ -707,12 +752,13 @@ def predict_registered_patient(
 
     # Persist prediction in DB
     prediction_id = None
+    shap_dict = result.get("shap_values") or {
+        c["feature"]: float(c.get("shap_value", c["importance"]))
+        for c in result.get("feature_contributions", [])
+        if isinstance(c, dict) and "feature" in c
+    }
+    lime_dict = result.get("lime_values") or {}
     try:
-        shap_dict = {
-            c["feature"]: float(c["importance"])
-            for c in result.get("feature_contributions", [])
-            if isinstance(c, dict) and "feature" in c and "importance" in c
-        }
         pred_record = PredictionResult(
             patient_id=str(patient["_id"]),
             model_name="clinical_dnn",
@@ -720,11 +766,14 @@ def predict_registered_patient(
             risk_score=result["risk_score"],
             predicted_label=result["predicted_label"],
             shap_values=shap_dict or None,
+            lime_values=lime_dict or None,
             top_contributing_features=result.get("top_contributing_features", []),
         )
         pred_dict = pred_record.model_dump(by_alias=True, exclude={"id"})
         pred_dict["risk_level"] = result["risk_level"]
+        pred_dict["base_value"] = result.get("base_value")
         pred_dict["feature_contributions"] = result.get("feature_contributions", [])
+        pred_dict["lime_contributions"] = result.get("lime_contributions", [])
         insert_res = db["prediction_results"].insert_one(pred_dict)
         prediction_id = str(insert_res.inserted_id)
 
@@ -739,13 +788,15 @@ def predict_registered_patient(
                     "predicted_label": result["predicted_label"],
                     "top_contributing_features": result["top_contributing_features"],
                     "feature_contributions": result["feature_contributions"],
+                    "shap_values": shap_dict,
+                    "lime_values": lime_dict,
                     "explanations": result.get("explanations", []),
                     "updatedAt": utcnow(),
                 }
             },
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Failed to persist registered patient prediction: %s", exc)
 
     return {
         "patientId": patient.get("patientId"),
@@ -754,8 +805,12 @@ def predict_registered_patient(
         "risk_score": result["risk_score"],
         "predicted_label": result["predicted_label"],
         "risk_level": result["risk_level"],
+        "base_value": result.get("base_value"),
         "feature_contributions": result["feature_contributions"],
         "top_contributing_features": result["top_contributing_features"],
+        "shap_values": shap_dict,
+        "lime_values": lime_dict,
+        "lime_contributions": result.get("lime_contributions", []),
         "explanations": result.get("explanations", []),
     }
 
@@ -764,7 +819,7 @@ def predict_registered_patient(
 def explain_clinical_risk(
     body: dict,
 ) -> dict:
-    """Explainable AI (XAI) endpoint — produces feature-by-feature clinical interpretations."""
+    """Explainable AI (XAI) endpoint — produces SHAP and LIME clinical interpretations."""
     from ml_engine import predict_patient
 
     result = predict_patient(body)
@@ -772,7 +827,11 @@ def explain_clinical_risk(
         "risk_score": result["risk_score"],
         "risk_level": result["risk_level"],
         "predicted_label": result["predicted_label"],
+        "base_value": result.get("base_value"),
         "feature_contributions": result["feature_contributions"],
+        "shap_values": result.get("shap_values", {}),
+        "lime_values": result.get("lime_values", {}),
+        "lime_contributions": result.get("lime_contributions", []),
         "explanations": result.get("explanations", []),
         "clinical_summary": (
             f"Patient is assessed as {result['risk_level']} (risk score: {result['risk_score'] * 100:.1f}%). "

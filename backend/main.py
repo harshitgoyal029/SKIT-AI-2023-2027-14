@@ -32,6 +32,7 @@ from database import (
 from upload import router as upload_router
 from predict import router as predict_router
 from patient_api import router as patient_router
+from report_api import router as report_router
 from ml_engine import clinical_model
 
 UPLOADS_DIR = Path(__file__).resolve().parent / "uploads"
@@ -88,6 +89,7 @@ app.include_router(auth_router)
 app.include_router(upload_router)
 app.include_router(predict_router)
 app.include_router(patient_router)
+app.include_router(report_router)
 
 
 # ── System Endpoints ─────────────────────────────────────────────

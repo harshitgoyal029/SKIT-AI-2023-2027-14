@@ -488,6 +488,15 @@ def predict_multimodal(
         fusion_level = "Optimal / Low Cardiovascular Risk"
         fusion_label = "low_risk"
 
+    # Combine clinical SHAP/LIME attributions with top ECG lead attributions
+    clinical_shap = dict(clinical_result.get("shap_values", {}))
+    clinical_lime = dict(clinical_result.get("lime_values", {}))
+    lead_shap = {
+        f"ecg_lead_{c['lead']}": round(float(c["contribution"]) * 0.45, 4)
+        for c in ecg_result.get("lead_contributions", [])[:5]
+    }
+    combined_shap = {**{k: round(float(v) * 0.55, 4) for k, v in clinical_shap.items()}, **lead_shap}
+
     return {
         "model_name": "multimodal_fusion",
         "model_version": "1.0.0",
@@ -498,6 +507,7 @@ def predict_multimodal(
             "risk_score": c_score,
             "risk_level": clinical_result["risk_level"],
             "top_features": clinical_result.get("top_contributing_features", []),
+            "explanations": clinical_result.get("explanations", []),
         },
         "ecg_component": {
             "risk_score": e_score,
@@ -505,10 +515,13 @@ def predict_multimodal(
             "heart_rate_bpm": ecg_result["heart_rate_bpm"],
             "rhythm": ecg_result["rhythm_classification"],
             "findings": ecg_result["clinical_findings"],
+            "metrics": ecg_result.get("metrics", {}),
         },
         "modality_breakdown": {
             "clinical_weight": 0.55,
             "ecg_weight": 0.45,
             "primary_driver": "Clinical Biomarkers" if c_score > e_score else "ECG Electrophysiology",
         },
+        "shap_values": combined_shap,
+        "lime_values": clinical_lime,
     }

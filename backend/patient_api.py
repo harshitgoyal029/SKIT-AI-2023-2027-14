@@ -188,7 +188,10 @@ def create_patient(
     # Also log prediction in prediction_results collection if assessment succeeded
     if assessment and assessment.get("risk_score") is not None:
         try:
-            shap_dict = _contributions_to_shap_dict(assessment.get("feature_contributions"))
+            shap_dict = assessment.get("shap_values") or _contributions_to_shap_dict(
+                assessment.get("feature_contributions")
+            )
+            lime_dict = assessment.get("lime_values") or {}
             pred_record = PredictionResult(
                 patient_id=str(insert_result.inserted_id),
                 model_name="clinical_dnn",
@@ -196,11 +199,14 @@ def create_patient(
                 risk_score=assessment["risk_score"],
                 predicted_label=assessment["predicted_label"],
                 shap_values=shap_dict or None,
+                lime_values=lime_dict or None,
                 top_contributing_features=assessment.get("top_contributing_features", []),
             )
             pred_dict = pred_record.model_dump(by_alias=True, exclude={"id"})
             pred_dict["risk_level"] = assessment.get("risk_level")
+            pred_dict["base_value"] = assessment.get("base_value")
             pred_dict["feature_contributions"] = assessment.get("feature_contributions", [])
+            pred_dict["lime_contributions"] = assessment.get("lime_contributions", [])
             db["prediction_results"].insert_one(pred_dict)
         except Exception as exc:
             logger.warning("Failed to persist initial prediction for patient '%s': %s", patient_id_clean, exc)
@@ -345,6 +351,11 @@ def assess_patient(
         )
 
     assessment = predict_patient(patient)
+    shap_dict = assessment.get("shap_values") or _contributions_to_shap_dict(
+        assessment.get("feature_contributions")
+    )
+    lime_dict = assessment.get("lime_values") or {}
+    base_value = float(assessment.get("base_value", 0.35))
     updates = {
         "risk_score": assessment["risk_score"],
         "riskLevel": assessment["risk_level"],
@@ -352,16 +363,17 @@ def assess_patient(
         "predicted_label": assessment["predicted_label"],
         "top_contributing_features": assessment["top_contributing_features"],
         "feature_contributions": assessment["feature_contributions"],
+        "shap_values": shap_dict,
+        "lime_values": lime_dict,
         "explanations": assessment.get("explanations", []),
         "updatedAt": utcnow(),
     }
 
     db["patients"].update_one({"_id": patient["_id"]}, {"$set": updates})
 
-    # Save to prediction_results with granular SHAP attributions
+    # Save to prediction_results with granular SHAP and LIME attributions
     try:
         from database import save_prediction_explanation
-        shap_dict = _contributions_to_shap_dict(assessment.get("feature_contributions"))
         waterfall_list = [
             {"step": i, "feature": feat, "contribution": val, "running_score": round(assessment["risk_score"] * ((i + 1) / max(len(shap_dict), 1)), 3)}
             for i, (feat, val) in enumerate(shap_dict.items())
@@ -374,8 +386,9 @@ def assess_patient(
             "risk_level": assessment["risk_level"],
             "predicted_label": assessment["predicted_label"],
             "confidence_score": 0.88,
-            "base_value": 0.35,
+            "base_value": base_value,
             "shap_values": shap_dict,
+            "lime_values": lime_dict,
             "feature_contributions": assessment.get("feature_contributions", []),
             "top_contributing_features": assessment.get("top_contributing_features", []),
             "waterfall_points": waterfall_list,
@@ -386,7 +399,7 @@ def assess_patient(
             db=db,
         )
     except Exception as exc:
-        logger.warning("Failed to save SHAP explanation for patient '%s': %s", identifier, exc)
+        logger.warning("Failed to save SHAP/LIME explanation for patient '%s': %s", identifier, exc)
 
     return {
         "patientId": patient.get("patientId"),
@@ -394,8 +407,12 @@ def assess_patient(
         "risk_score": assessment["risk_score"],
         "risk_level": assessment["risk_level"],
         "predicted_label": assessment["predicted_label"],
+        "base_value": base_value,
         "feature_contributions": assessment["feature_contributions"],
         "top_contributing_features": assessment["top_contributing_features"],
+        "shap_values": shap_dict,
+        "lime_values": lime_dict,
+        "lime_contributions": assessment.get("lime_contributions", []),
         "explanations": assessment.get("explanations", []),
     }
 
@@ -424,9 +441,10 @@ def get_global_shap_importance_api(
 @router.get("/{identifier}/explainability", response_model=None)
 def get_patient_explainability(
     identifier: str,
+    method: str = "SHAP",
     db: Database = Depends(get_db),
 ):
-    """Retrieve live SHAP feature attributions and waterfall steps for a patient.
+    """Retrieve live SHAP or LIME feature attributions and waterfall steps for a patient.
 
     Formatted for direct consumption by frontend ShapChart.jsx.
     """
@@ -441,21 +459,42 @@ def get_patient_explainability(
     from database import get_patient_latest_explanation
     explanation = get_patient_latest_explanation(pid, db=db)
 
+    requested_method = (method or "SHAP").strip().upper()
+    lime_available = False
+
     if not explanation:
-        shap_values = _contributions_to_shap_dict(patient.get("feature_contributions"))
+        raw_lime = _contributions_to_shap_dict(patient.get("lime_values"))
+        lime_available = bool(raw_lime)
+        if requested_method == "LIME" and raw_lime:
+            attr_values = raw_lime
+            active_method = "LIME"
+        else:
+            attr_values = _contributions_to_shap_dict(
+                patient.get("shap_values") or patient.get("feature_contributions")
+            )
+            active_method = "SHAP"
         waterfall = []
         base_value = 0.35
     else:
-        shap_values = _contributions_to_shap_dict(
-            explanation.get("shap_values")
-            or explanation.get("feature_contributions")
-            or patient.get("feature_contributions")
+        raw_lime = _contributions_to_shap_dict(
+            explanation.get("lime_values") or patient.get("lime_values")
         )
+        lime_available = bool(raw_lime)
+        if requested_method == "LIME" and raw_lime:
+            attr_values = raw_lime
+            active_method = "LIME"
+        else:
+            attr_values = _contributions_to_shap_dict(
+                explanation.get("shap_values")
+                or explanation.get("feature_contributions")
+                or patient.get("feature_contributions")
+            )
+            active_method = "SHAP"
         waterfall = explanation.get("waterfall_points") or []
         base_value = explanation.get("base_value", 0.35)
 
     formatted_features = []
-    for feat, val in shap_values.items():
+    for feat, val in attr_values.items():
         v = float(val)
         direction = "Positive impact" if v >= 0 else "Negative impact"
         formatted_features.append({
@@ -473,7 +512,8 @@ def get_patient_explainability(
         "name": patient.get("name"),
         "risk_score": patient.get("risk_score"),
         "risk_level": patient.get("risk_level") or patient.get("riskLevel"),
-        "method": "SHAP",
+        "method": active_method,
+        "lime_available": lime_available,
         "base_value": base_value,
         "features": formatted_features,
         "top_contributing_features": patient.get("top_contributing_features", []),

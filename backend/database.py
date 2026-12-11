@@ -245,6 +245,8 @@ def init_indexes() -> None:
     database["patients"].create_index("patientId", unique=True)
     database["patients"].create_index([("createdAt", -1)])
     database["patients"].create_index("riskLevel")
+    database["medical_reports"].create_index("patient_id")
+    database["medical_reports"].create_index([("patient_id", 1), ("created_at", -1)])
 
 
 def get_collection_stats(db: Database | None = None) -> dict:
@@ -370,6 +372,7 @@ def cascade_delete_patient_records(
         "clinical_records",
         "ecg_recordings",
         "medical_documents",
+        "medical_reports",
     )
     if not variants:
         for col in child_collections:
