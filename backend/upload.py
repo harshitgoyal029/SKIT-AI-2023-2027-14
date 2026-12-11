@@ -161,7 +161,7 @@ def submit_clinical_data(
 
 @router.get("/clinical")
 def list_clinical_data(
-    user: dict = Depends(require_role(UserRole.patient, UserRole.doctor, UserRole.clinician)),
+    user: dict = Depends(require_role(UserRole.patient, UserRole.doctor, UserRole.clinician, UserRole.lab_technician)),
     db: Database = Depends(get_db),
 ) -> list[dict]:
     """Get all clinical records for the current user."""
@@ -219,7 +219,7 @@ async def upload_ecg(
 
     if lead_count not in {1, 3, 6, 12}:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Lead count must be 1, 3, 6, or 12.",
         )
 
@@ -267,7 +267,7 @@ async def upload_ecg(
 
 @router.get("/ecg")
 def list_ecg_recordings(
-    user: dict = Depends(require_role(UserRole.patient, UserRole.doctor, UserRole.clinician)),
+    user: dict = Depends(require_role(UserRole.patient, UserRole.doctor, UserRole.clinician, UserRole.lab_technician)),
     db: Database = Depends(get_db),
 ) -> list[dict]:
     """List all ECG recordings for the current user."""

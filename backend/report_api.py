@@ -121,8 +121,8 @@ def _persist_report(
 def _load_patient_context_from_db(
     target_id: str,
     db: Database,
-) -> tuple[dict, Optional[dict], Optional[dict]]:
-    """Fetch stored patient profile, latest clinical prediction, and latest ECG prediction."""
+) -> tuple[dict, Optional[dict], Optional[dict], Optional[dict]]:
+    """Fetch stored patient profile, latest clinical/ECG/multimodal predictions."""
     patient_doc = get_patient_by_identifier(target_id, db=db)
     variants = resolve_patient_id_variants(patient_doc or target_id, db=db)
     pid_filter = variants[0] if len(variants) == 1 else {"$in": variants}
@@ -143,12 +143,13 @@ def _load_patient_context_from_db(
 
     clinical_pred = None
     ecg_pred = None
+    multimodal_pred = None
     try:
         preds = list(
             db["prediction_results"]
             .find({"patient_id": pid_filter})
             .sort("created_at", -1)
-            .limit(10)
+            .limit(15)
         )
         for p in preds:
             mname = p.get("model_name", "")
@@ -156,10 +157,29 @@ def _load_patient_context_from_db(
                 clinical_pred = serialize_object_id(p)
             elif mname == "ecg_cnn_bilstm" and ecg_pred is None:
                 ecg_pred = serialize_object_id(p)
+            elif mname == "multimodal_fusion" and multimodal_pred is None:
+                multimodal_pred = serialize_object_id(p)
     except Exception:
         pass
 
-    return patient_info, clinical_pred, ecg_pred
+    # If no cached ECG prediction exists, score the latest numeric ECG file if available
+    if ecg_pred is None:
+        try:
+            rec = db["ecg_recordings"].find_one({"patient_id": pid_filter}, sort=[("uploaded_at", -1)])
+            if rec and rec.get("storage_path"):
+                path = Path(rec["storage_path"])
+                if path.is_file():
+                    ecg_pred = predict_ecg(
+                        path,
+                        filename=rec.get("original_name", "ecg.csv"),
+                        fs=rec.get("sampling_rate_hz", 500),
+                    )
+        except ValueError:
+            pass
+        except Exception:
+            pass
+
+    return patient_info, clinical_pred, ecg_pred, multimodal_pred
 
 
 # ── Routes ───────────────────────────────────────────────────────
@@ -203,7 +223,7 @@ def generate_report_endpoint(
     else:
         target_patient_id = str(user["_id"])
 
-    db_patient_info, db_clinical_pred, db_ecg_pred = _load_patient_context_from_db(
+    db_patient_info, db_clinical_pred, db_ecg_pred, db_multimodal_pred = _load_patient_context_from_db(
         target_patient_id, db
     )
     patient_info = {**db_patient_info, **(body.patient_info or {})}
@@ -212,12 +232,18 @@ def generate_report_endpoint(
 
     clinical_pred = body.clinical_prediction or db_clinical_pred
     if clinical_pred is None and body.clinical_data:
-        clinical_pred = predict_patient(body.clinical_data)
+        try:
+            clinical_pred = predict_patient(body.clinical_data)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"Invalid clinical_data: {exc}",
+            )
         if not patient_info:
             patient_info = dict(body.clinical_data)
 
     ecg_pred = body.ecg_prediction or db_ecg_pred
-    if ecg_pred is None and body.ecg_recording_id:
+    if body.ecg_recording_id and body.ecg_prediction is None:
         rec = db["ecg_recordings"].find_one({"_id": _oid(body.ecg_recording_id)})
         if not rec:
             raise HTTPException(
@@ -234,11 +260,11 @@ def generate_report_endpoint(
                 )
             except ValueError as exc:
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail=str(exc),
                 )
 
-    multimodal_pred = body.multimodal_prediction
+    multimodal_pred = body.multimodal_prediction or db_multimodal_pred
 
     if not any((clinical_pred, ecg_pred, multimodal_pred, patient_info)):
         raise HTTPException(
@@ -290,13 +316,14 @@ def generate_registered_patient_report(
         )
 
     pid = patient.get("patientId") or str(patient["_id"])
-    patient_info, _, ecg_pred = _load_patient_context_from_db(pid, db)
+    patient_info, _, ecg_pred, multimodal_pred = _load_patient_context_from_db(pid, db)
     clinical_pred = predict_patient(patient)
 
     generated = generate_medical_report(
         patient_info=patient_info or serialize_object_id(patient),
         clinical_prediction=clinical_pred,
         ecg_prediction=ecg_pred,
+        multimodal_prediction=multimodal_pred,
         audience=audience,
     )
 
@@ -307,7 +334,7 @@ def generate_registered_patient_report(
         audience=audience,
         clinical_prediction=clinical_pred,
         ecg_prediction=ecg_pred,
-        multimodal_prediction=None,
+        multimodal_prediction=multimodal_pred,
     )
 
     return ReportResponse(
@@ -323,16 +350,33 @@ def generate_registered_patient_report(
 
 @router.get("/history")
 def report_history(
+    patient_id: Optional[str] = None,
     user: dict = Depends(
-        require_role(UserRole.patient, UserRole.doctor, UserRole.clinician, UserRole.admin)
+        require_role(
+            UserRole.patient,
+            UserRole.doctor,
+            UserRole.clinician,
+            UserRole.lab_technician,
+            UserRole.admin,
+        )
     ),
     db: Database = Depends(get_db),
 ) -> list[dict]:
-    """List AI-generated medical reports for the authenticated user."""
-    patient_id = str(user["_id"])
+    """List AI-generated medical reports for the authenticated user or a specified patient."""
+    if patient_id and user.get("role") in (
+        UserRole.doctor,
+        UserRole.clinician,
+        UserRole.lab_technician,
+        UserRole.admin,
+    ):
+        variants = resolve_patient_id_variants(patient_id.strip(), db=db)
+        pid_filter = variants[0] if len(variants) == 1 else {"$in": variants}
+    else:
+        pid_filter = str(user["_id"])
+
     docs = (
         db["medical_reports"]
-        .find({"patient_id": patient_id})
+        .find({"patient_id": pid_filter})
         .sort("created_at", -1)
         .limit(50)
     )

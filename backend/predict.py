@@ -240,7 +240,19 @@ def _resolve_ecg_source(
 ) -> tuple[Union[Path, np.ndarray], str, Optional[str]]:
     """Resolve ECG inference input from raw signal data, recording ID, or latest patient upload."""
     if signal_data is not None and len(signal_data) > 0:
-        return np.array(signal_data, dtype=np.float32), "streamed_signal.csv", None
+        try:
+            signal_arr = np.array(signal_data, dtype=np.float32)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"Invalid ECG signal_data array: {exc}",
+            )
+        if signal_arr.ndim > 2:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"ECG signal_data must be 1D or 2D, got {signal_arr.ndim}D.",
+            )
+        return signal_arr, "streamed_signal.csv", None
 
     if ecg_recording_id:
         rec = db["ecg_recordings"].find_one({"_id": _oid(ecg_recording_id)})
@@ -370,7 +382,7 @@ def _get_or_run_ecg_prediction(rec: dict, db: Database) -> ECGPredictionResponse
             fs=rec.get("sampling_rate_hz", 500),
         )
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc))
 
     prediction_id = _persist_ecg_prediction(result, rec["patient_id"], rec_id_str, db)
     return _build_ecg_response(result, rec_id_str, prediction_id)
@@ -395,7 +407,7 @@ def predict_clinical(
     # Validate blood pressure consistency
     if body.ap_hi <= body.ap_lo:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Systolic BP (ap_hi) must be greater than diastolic BP (ap_lo).",
         )
 
@@ -476,7 +488,7 @@ def predict_ecg_endpoint(
         result = predict_ecg(ecg_source, filename=filename, fs=body.sampling_rate_hz)
     except ValueError as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
         )
     except Exception as exc:
@@ -502,7 +514,7 @@ async def predict_ecg_upload(
     """Directly upload an ECG file, store it, run prediction, and return biomarkers & risk score."""
     if lead_count not in {1, 3, 6, 12}:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Lead count must be 1, 3, 6, or 12.",
         )
 
@@ -559,7 +571,7 @@ async def predict_ecg_upload(
             {"$set": {"processing_status": "failed", "processing_message": str(exc)}},
         )
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
         )
     except Exception as exc:
@@ -597,7 +609,7 @@ def predict_multimodal_endpoint(
         )
     except ValueError as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
         )
     except Exception as exc:
@@ -647,16 +659,27 @@ def predict_multimodal_endpoint(
 
 @router.get("/ecg/latest", response_model=ECGPredictionResponse)
 def get_latest_ecg_prediction(
+    patient_id: Optional[str] = None,
     user: dict = Depends(require_role(UserRole.patient, UserRole.doctor, UserRole.clinician, UserRole.lab_technician)),
     db: Database = Depends(get_db),
 ) -> ECGPredictionResponse:
-    """Retrieve the prediction for the current user's most recent ECG recording."""
-    patient_id = str(user["_id"])
-    rec = db["ecg_recordings"].find_one({"patient_id": patient_id}, sort=[("uploaded_at", -1)])
+    """Retrieve the prediction for the patient's most recent ECG recording."""
+    if patient_id and user.get("role") in (
+        UserRole.doctor,
+        UserRole.clinician,
+        UserRole.lab_technician,
+        UserRole.admin,
+    ):
+        variants = resolve_patient_id_variants(patient_id.strip(), db=db)
+        pid_filter = variants[0] if len(variants) == 1 else {"$in": variants}
+    else:
+        pid_filter = str(user["_id"])
+
+    rec = db["ecg_recordings"].find_one({"patient_id": pid_filter}, sort=[("uploaded_at", -1)])
     if not rec:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="No ECG recordings found for current user.",
+            detail="No ECG recordings found for this patient.",
         )
     return _get_or_run_ecg_prediction(rec, db)
 
@@ -700,14 +723,25 @@ def model_health() -> ModelHealthResponse:
 
 @router.get("/history")
 def prediction_history(
-    user: dict = Depends(require_role(UserRole.patient, UserRole.doctor, UserRole.clinician)),
+    patient_id: Optional[str] = None,
+    user: dict = Depends(require_role(UserRole.patient, UserRole.doctor, UserRole.clinician, UserRole.lab_technician)),
     db: Database = Depends(get_db),
 ) -> list[dict]:
-    """Get prediction history for the current user (most recent first)."""
-    patient_id = str(user["_id"])
+    """Get prediction history for the current user or a specified patient (for clinicians/doctors)."""
+    if patient_id and user.get("role") in (
+        UserRole.doctor,
+        UserRole.clinician,
+        UserRole.lab_technician,
+        UserRole.admin,
+    ):
+        variants = resolve_patient_id_variants(patient_id.strip(), db=db)
+        pid_filter = variants[0] if len(variants) == 1 else {"$in": variants}
+    else:
+        pid_filter = str(user["_id"])
+
     results = (
         db["prediction_results"]
-        .find({"patient_id": patient_id})
+        .find({"patient_id": pid_filter})
         .sort("created_at", -1)
         .limit(50)
     )
@@ -720,6 +754,8 @@ def prediction_history(
             "model_name": doc.get("model_name"),
             "top_contributing_features": doc.get("top_contributing_features", []),
             "feature_contributions": doc.get("feature_contributions", []),
+            "shap_values": doc.get("shap_values"),
+            "lime_values": doc.get("lime_values"),
             "clinical_record_id": doc.get("clinical_record_id"),
             "ecg_recording_id": doc.get("ecg_recording_id"),
             "clinical_findings": doc.get("clinical_findings", []),
@@ -822,7 +858,13 @@ def explain_clinical_risk(
     """Explainable AI (XAI) endpoint — produces SHAP and LIME clinical interpretations."""
     from ml_engine import predict_patient
 
-    result = predict_patient(body)
+    try:
+        result = predict_patient(body)
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Invalid clinical input values: {exc}",
+        )
     return {
         "risk_score": result["risk_score"],
         "risk_level": result["risk_level"],

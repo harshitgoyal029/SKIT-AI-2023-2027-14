@@ -393,6 +393,33 @@ class TestGeminiReportAndFullPipeline:
         assert hist_res.status_code == 200
         assert len(hist_res.json()) == 1
 
+        # 6c. Clinician query overrides (?patient_id=...) on prediction history, latest ECG, and report history
+        pred_hist = client.get("/api/predict/history?patient_id=HR-FULL-01", headers=headers)
+        assert pred_hist.status_code == 200
+        assert len(pred_hist.json()) >= 3  # clinical + ecg + multimodal
+
+        latest_ecg = client.get("/api/predict/ecg/latest?patient_id=HR-FULL-01", headers=headers)
+        assert latest_ecg.status_code == 200
+        assert latest_ecg.json()["ecg_recording_id"] == ecg_rec_id
+
+        patient_reports = client.get("/api/reports/history?patient_id=HR-FULL-01", headers=headers)
+        assert patient_reports.status_code == 200
+        assert len(patient_reports.json()) == 2
+
+        # 6d. Graceful 422 validation on malformed ECG signal arrays and bad clinical types
+        bad_ecg = client.post(
+            "/api/predict/ecg",
+            headers=headers,
+            json={"signal_data": [[1.0, 2.0], [3.0]]},  # jagged rows
+        )
+        assert bad_ecg.status_code == 422
+
+        bad_explain = client.post(
+            "/api/predict/explain",
+            json={"age": "not-a-number", "gender": "Male"},
+        )
+        assert bad_explain.status_code == 422
+
         # 7. Cascade delete patient cleans up predictions, ECGs, and medical reports
         del_res = client.delete("/api/patients/HR-FULL-01")
         assert del_res.status_code == 200

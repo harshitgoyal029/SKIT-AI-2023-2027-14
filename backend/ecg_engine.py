@@ -110,6 +110,8 @@ def standardize_ecg_array(
     # If 1D, reshape to (N, 1)
     if raw_data.ndim == 1:
         raw_data = raw_data[:, np.newaxis]
+    elif raw_data.ndim > 2:
+        raise ValueError(f"ECG signal array must be 1D or 2D, got {raw_data.ndim}D shape {raw_data.shape}.")
 
     # If transposed (12, N) where N > 12, flip to (N, 12)
     if raw_data.shape[0] <= 12 and raw_data.shape[1] > 12:
