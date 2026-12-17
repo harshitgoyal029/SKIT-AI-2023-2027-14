@@ -13,7 +13,7 @@ so this can also be used as a quick pre-demo sanity check.
 
 import sys
 
-from database import database, get_collection_stats, ping_db
+from database import database, get_extended_collection_stats, ping_db
 
 # Collection name -> list of expected index key-patterns (as tuples of
 # (field, direction) tuples, matching what init_indexes() creates).
@@ -22,10 +22,29 @@ EXPECTED_INDEXES = {
     "patient_profiles": [(("user_id", 1),)],
     "health_profiles": [(("patient_id", 1),)],
     "medical_documents": [(("patient_id", 1),), (("stored_name", 1),)],
-    "clinical_records": [(("patient_id", 1),), (("patient_id", 1), ("recorded_at", -1))],
+    "clinical_records": [
+        (("patient_id", 1),),
+        (("patient_id", 1), ("recorded_at", -1)),
+        (("resting_bp", 1), ("cholesterol", 1)),
+    ],
     "ecg_recordings": [(("patient_id", 1),), (("stored_name", 1),), (("patient_id", 1), ("uploaded_at", -1))],
-    "prediction_results": [(("patient_id", 1),), (("patient_id", 1), ("created_at", -1))],
-    "patients": [(("patientId", 1),), (("createdAt", -1),), (("riskLevel", 1),)],
+    "prediction_results": [
+        (("patient_id", 1),),
+        (("patient_id", 1), ("created_at", -1)),
+        (("risk_level", 1), ("created_at", -1)),
+    ],
+    "patients": [
+        (("patientId", 1),),
+        (("createdAt", -1),),
+        (("riskLevel", 1),),
+        (("name", 1),),
+        (("riskLevel", 1), ("createdAt", -1)),
+    ],
+    "medical_reports": [
+        (("patient_id", 1),),
+        (("patient_id", 1), ("created_at", -1)),
+        (("risk_level", 1),),
+    ],
 }
 
 
@@ -66,7 +85,7 @@ def main() -> int:
     indexes_ok = check_indexes()
 
     print("\nCollection document counts:")
-    for name, count in get_collection_stats().items():
+    for name, count in get_extended_collection_stats().items():
         print(f"  {name}: {count}")
 
     print("\n=== Result:", "HEALTHY" if indexes_ok else "ISSUES FOUND", "===")

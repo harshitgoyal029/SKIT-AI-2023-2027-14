@@ -223,30 +223,70 @@ def check_connection_health(db: Database | None = None) -> dict:
 
 
 
-def init_indexes() -> None:
-    """Create indexes needed for correctness and performance.
+def init_indexes(db: Database | None = None) -> dict[str, list[str]]:
+    """Create all indexes needed for correctness and Sprint 5 fast-search performance.
 
     Called once on application startup. Safe to call multiple times —
     MongoDB skips indexes that already exist.
     """
-    database["users"].create_index("email", unique=True)
-    database["patient_profiles"].create_index("user_id", unique=True)
-    database["health_profiles"].create_index("patient_id", unique=True)
-    database["medical_documents"].create_index("patient_id")
-    database["medical_documents"].create_index("stored_name", unique=True)
-    database["clinical_records"].create_index("patient_id")
-    database["clinical_records"].create_index([("patient_id", 1), ("recorded_at", -1)])
-    database["ecg_recordings"].create_index("patient_id")
-    database["ecg_recordings"].create_index("stored_name", unique=True)
-    database["ecg_recordings"].create_index([("patient_id", 1), ("uploaded_at", -1)])
-    database["prediction_results"].create_index("patient_id")
-    database["prediction_results"].create_index([("patient_id", 1), ("created_at", -1)])
-    database["prediction_results"].create_index([("model_name", 1), ("created_at", -1)])
-    database["patients"].create_index("patientId", unique=True)
-    database["patients"].create_index([("createdAt", -1)])
-    database["patients"].create_index("riskLevel")
-    database["medical_reports"].create_index("patient_id")
-    database["medical_reports"].create_index([("patient_id", 1), ("created_at", -1)])
+    target_db = db if db is not None else database
+    created: dict[str, list[str]] = {}
+
+    created["users"] = [
+        target_db["users"].create_index("email", unique=True),
+    ]
+    created["patient_profiles"] = [
+        target_db["patient_profiles"].create_index("user_id", unique=True),
+    ]
+    created["health_profiles"] = [
+        target_db["health_profiles"].create_index("patient_id", unique=True),
+    ]
+    created["medical_documents"] = [
+        target_db["medical_documents"].create_index("patient_id"),
+        target_db["medical_documents"].create_index("stored_name", unique=True),
+    ]
+    created["clinical_records"] = [
+        target_db["clinical_records"].create_index("patient_id"),
+        target_db["clinical_records"].create_index([("patient_id", 1), ("recorded_at", -1)]),
+        target_db["clinical_records"].create_index([("resting_bp", 1), ("cholesterol", 1)]),
+    ]
+    created["ecg_recordings"] = [
+        target_db["ecg_recordings"].create_index("patient_id"),
+        target_db["ecg_recordings"].create_index("stored_name", unique=True),
+        target_db["ecg_recordings"].create_index([("patient_id", 1), ("uploaded_at", -1)]),
+    ]
+    created["prediction_results"] = [
+        target_db["prediction_results"].create_index("patient_id"),
+        target_db["prediction_results"].create_index([("patient_id", 1), ("created_at", -1)]),
+        target_db["prediction_results"].create_index([("model_name", 1), ("created_at", -1)]),
+        target_db["prediction_results"].create_index([("risk_level", 1), ("created_at", -1)]),
+        target_db["prediction_results"].create_index([("modality", 1), ("created_at", -1)]),
+    ]
+    created["patients"] = [
+        target_db["patients"].create_index("patientId", unique=True),
+        target_db["patients"].create_index([("createdAt", -1)]),
+        target_db["patients"].create_index("riskLevel"),
+        target_db["patients"].create_index("name"),
+        target_db["patients"].create_index("email"),
+        target_db["patients"].create_index([("riskLevel", 1), ("createdAt", -1)]),
+        target_db["patients"].create_index([("risk_level", 1), ("createdAt", -1)]),
+    ]
+    try:
+        text_idx = target_db["patients"].create_index(
+            [("name", "text"), ("patientId", "text")],
+            name="patients_text_search",
+        )
+        created["patients"].append(text_idx)
+    except Exception:
+        pass
+
+    created["medical_reports"] = [
+        target_db["medical_reports"].create_index("patient_id"),
+        target_db["medical_reports"].create_index([("patient_id", 1), ("created_at", -1)]),
+        target_db["medical_reports"].create_index("risk_level"),
+        target_db["medical_reports"].create_index([("audience", 1), ("created_at", -1)]),
+    ]
+    return created
 
 
 def get_collection_stats(db: Database | None = None) -> dict:
@@ -803,5 +843,85 @@ def get_patient_full_record(
             "medical_reports": len(reports),
         },
     }
+
+
+# ── Sprint 5: Faster Search Setup & Indexed Query Helpers ────────
+
+
+def fast_search_patients(
+    search: str | None = None,
+    risk_level: str | None = None,
+    limit: int = 50,
+    skip: int = 0,
+    prefix_match: bool = False,
+    db: Database | None = None,
+) -> tuple[int, list[dict[str, Any]]]:
+    """Search and paginate patients using Sprint 5 compound/prefix indexes.
+
+    When `prefix_match=True`, regex patterns are left-anchored (`^...`) so
+    MongoDB B-tree indexes on `name` and `patientId` can execute index range scans.
+    """
+    import re
+
+    target_db = db if db is not None else database
+    conditions: list[dict[str, Any]] = []
+
+    if search and search.strip():
+        safe_search = re.escape(search.strip())
+        pattern = f"^{safe_search}" if prefix_match else safe_search
+        conditions.append({
+            "$or": [
+                {"name": {"$regex": pattern, "$options": "i"}},
+                {"patientId": {"$regex": pattern, "$options": "i"}},
+            ]
+        })
+
+    if risk_level and risk_level.strip():
+        rl = risk_level.strip()
+        conditions.append({
+            "$or": [
+                {"riskLevel": rl},
+                {"risk_level": rl},
+            ]
+        })
+
+    if len(conditions) == 1:
+        query: dict[str, Any] = conditions[0]
+    elif len(conditions) > 1:
+        query = {"$and": conditions}
+    else:
+        query = {}
+
+    total = target_db["patients"].count_documents(query)
+    cursor = (
+        target_db["patients"]
+        .find(query)
+        .sort("createdAt", -1)
+        .skip(skip)
+        .limit(limit)
+    )
+    return total, list(cursor)
+
+
+def search_predictions_by_risk(
+    risk_level: str,
+    model_name: str | None = None,
+    limit: int = 50,
+    db: Database | None = None,
+) -> list[dict[str, Any]]:
+    """Retrieve predictions filtered by risk_level using Sprint 5 `(risk_level, created_at)` index."""
+    target_db = db if db is not None else database
+    query: dict[str, Any] = {"risk_level": risk_level}
+    if model_name:
+        query["model_name"] = model_name
+
+    cursor = (
+        target_db["prediction_results"]
+        .find(query)
+        .sort("created_at", -1)
+        .limit(limit)
+    )
+    return normalize_mongo_cursor(list(cursor))
+
 
 
