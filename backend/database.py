@@ -529,13 +529,7 @@ def get_global_feature_importance(
     ).limit(100))
 
     if not records:
-        return [
-            {"feature": "ap_hi", "mean_abs_shap": 0.28, "importance_rank": 1},
-            {"feature": "cholesterol_3", "mean_abs_shap": 0.22, "importance_rank": 2},
-            {"feature": "age_years", "mean_abs_shap": 0.18, "importance_rank": 3},
-            {"feature": "BMI", "mean_abs_shap": 0.14, "importance_rank": 4},
-            {"feature": "pulse_pressure", "mean_abs_shap": 0.11, "importance_rank": 5},
-        ][:limit]
+        return []
 
     feature_sums = {}
     feature_counts = {}

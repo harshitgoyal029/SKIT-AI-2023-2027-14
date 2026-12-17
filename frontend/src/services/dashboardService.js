@@ -151,3 +151,19 @@ export const fetchPatientExplainability = async (patientId) => {
         };
     }
 };
+
+export const fetchGlobalShapImportance = async ({ modelName = "clinical_dnn", limit = 10 } = {}) => {
+    const query = new URLSearchParams({ model_name: modelName, limit: String(limit) });
+    const data = await apiRequest(`/api/patients/explainability/global-importance?${query}`);
+
+    if (!Array.isArray(data?.features)) {
+        throw new Error("Global explainability API returned an unexpected response.");
+    }
+
+    return {
+        modelName: data.model_name || modelName,
+        features: data.features.filter((feature) =>
+            feature?.feature && Number.isFinite(Number(feature.mean_abs_shap))
+        ),
+    };
+};

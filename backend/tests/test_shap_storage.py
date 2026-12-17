@@ -98,7 +98,6 @@ class TestGlobalFeatureImportance:
         assert rankings[0]["mean_abs_shap"] == 0.25
         assert rankings[0]["importance_rank"] == 1
 
-    def test_fallback_when_collection_empty(self, mock_db):
+    def test_returns_empty_rankings_when_collection_empty(self, mock_db):
         rankings = get_global_feature_importance("empty_model", limit=3, db=mock_db)
-        assert len(rankings) == 3
-        assert rankings[0]["importance_rank"] == 1
+        assert rankings == []
