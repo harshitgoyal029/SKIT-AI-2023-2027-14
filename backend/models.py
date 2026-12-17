@@ -155,6 +155,7 @@ class PredictionResult(BaseModel):
 
     # Explainability — one entry per input feature that influenced the score
     base_value: Optional[float] = Field(default=None, description="Model baseline prior probability")
+    explanation_method: Optional[str] = None
     expected_value: Optional[float] = Field(default=None, description="Expected value for SHAP explainer")
     shap_values: Optional[dict[str, float]] = None
     lime_values: Optional[dict[str, float]] = None

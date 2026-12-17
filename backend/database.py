@@ -479,6 +479,7 @@ def save_prediction_explanation(
         "predicted_label": prediction_data.get("predicted_label", "low_risk"),
         "confidence_score": prediction_data.get("confidence_score"),
         "base_value": prediction_data.get("base_value"),
+        "explanation_method": prediction_data.get("explanation_method"),
         "expected_value": prediction_data.get("expected_value"),
         "shap_values": prediction_data.get("shap_values", {}),
         "lime_values": prediction_data.get("lime_values", {}),

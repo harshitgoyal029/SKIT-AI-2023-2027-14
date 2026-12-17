@@ -3203,6 +3203,17 @@ select {
     box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
 }
 
+.doctor-explainability-method {
+    margin: 10px 0 16px;
+    padding: 10px 12px;
+    border-left: 3px solid #0f766e;
+    border-radius: 4px 8px 8px 4px;
+    background: #f0fdfa;
+    color: #475569;
+    font-size: 12px;
+    line-height: 1.5;
+}
+
 .registry-card-header {
     display: flex;
     align-items: center;

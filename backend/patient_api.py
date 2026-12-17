@@ -189,6 +189,7 @@ def create_patient(
             patient_dict["predicted_label"] = assessment["predicted_label"]
             patient_dict["top_contributing_features"] = assessment["top_contributing_features"]
             patient_dict["feature_contributions"] = assessment["feature_contributions"]
+            patient_dict["explanation_method"] = assessment.get("explanation_method")
             patient_dict["explanations"] = assessment.get("explanations", [])
         except Exception as exc:
             # Prediction failure should not block patient creation
@@ -223,6 +224,7 @@ def create_patient(
                 predicted_label=assessment["predicted_label"],
                 shap_values=shap_dict or None,
                 lime_values=lime_dict or None,
+                explanation_method=assessment.get("explanation_method"),
                 top_contributing_features=assessment.get("top_contributing_features", []),
             )
             pred_dict = pred_record.model_dump(by_alias=True, exclude={"id"})
@@ -407,6 +409,7 @@ def assess_patient(
             "predicted_label": assessment["predicted_label"],
             "confidence_score": 0.88,
             "base_value": base_value,
+            "explanation_method": assessment.get("explanation_method"),
             "shap_values": shap_dict,
             "lime_values": lime_dict,
             "feature_contributions": assessment.get("feature_contributions", []),
@@ -428,6 +431,7 @@ def assess_patient(
         "risk_level": assessment["risk_level"],
         "predicted_label": assessment["predicted_label"],
         "base_value": base_value,
+        "explanation_method": assessment.get("explanation_method"),
         "feature_contributions": assessment["feature_contributions"],
         "top_contributing_features": assessment["top_contributing_features"],
         "shap_values": shap_dict,
@@ -527,6 +531,13 @@ def get_patient_explainability(
         })
 
     formatted_features.sort(key=lambda x: abs(x["signedValue"]), reverse=True)
+    method_detail = (
+        "LIME local surrogate coefficients"
+        if active_method == "LIME"
+        else (
+            explanation.get("explanation_method") if explanation else None
+        ) or patient.get("explanation_method") or "Attribution method unavailable"
+    )
 
     return {
         "patientId": pid,
@@ -534,6 +545,7 @@ def get_patient_explainability(
         "risk_score": patient.get("risk_score"),
         "risk_level": patient.get("risk_level") or patient.get("riskLevel"),
         "method": active_method,
+        "method_detail": method_detail,
         "lime_available": lime_available,
         "base_value": base_value,
         "features": formatted_features,

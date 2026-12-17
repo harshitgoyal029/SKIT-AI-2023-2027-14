@@ -283,8 +283,11 @@ const DoctorDashboardView = ({ patient, currentUser }) => {
                     <div className="doctor-card">
                         <h3>SHAP (SHapley Additive exPlanations) Diagnostic Attribution</h3>
                         <p className="doctor-explainability-intro">
-                            Stored feature attributions for the selected patient assessment, when available.
+                            Stored, signed feature attributions for the selected patient assessment, when available.
                         </p>
+                        {explainability?.method_detail && (
+                            <p className="doctor-explainability-method">Attribution method: {explainability.method_detail}</p>
+                        )}
                         {explainabilityLoading && <p role="status">Loading feature attributions…</p>}
                         {explainabilityError && <p className="form-error" role="alert">{explainabilityError}</p>}
                         {!explainabilityLoading && !explainabilityError && explainability?.features?.length === 0 && (

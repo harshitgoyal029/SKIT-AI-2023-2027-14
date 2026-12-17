@@ -99,6 +99,7 @@ class PredictionResponse(BaseModel):
     predicted_label: str = Field(description="'low_risk', 'moderate_risk', or 'high_risk'")
     risk_level: str = Field(description="Human-readable risk level")
     base_value: Optional[float] = None
+    explanation_method: Optional[str] = None
     feature_contributions: list[FeatureContribution]
     shap_values: Optional[dict[str, float]] = None
     lime_values: Optional[dict[str, float]] = None
@@ -446,6 +447,7 @@ def predict_clinical(
         pred_dict["feature_contributions"] = result.get("feature_contributions", [])
         pred_dict["lime_contributions"] = result.get("lime_contributions", [])
         pred_dict["base_value"] = result.get("base_value")
+        pred_dict["explanation_method"] = result.get("explanation_method")
         pred_dict["risk_level"] = result.get("risk_level", "Moderate Risk")
         insert_result = db["prediction_results"].insert_one(pred_dict)
         prediction_id = str(insert_result.inserted_id)
@@ -457,6 +459,7 @@ def predict_clinical(
         predicted_label=result["predicted_label"],
         risk_level=result["risk_level"],
         base_value=result.get("base_value"),
+        explanation_method=result.get("explanation_method"),
         feature_contributions=[
             FeatureContribution(**c) for c in result["feature_contributions"]
         ],
@@ -808,6 +811,7 @@ def predict_registered_patient(
         pred_dict = pred_record.model_dump(by_alias=True, exclude={"id"})
         pred_dict["risk_level"] = result["risk_level"]
         pred_dict["base_value"] = result.get("base_value")
+        pred_dict["explanation_method"] = result.get("explanation_method")
         pred_dict["feature_contributions"] = result.get("feature_contributions", [])
         pred_dict["lime_contributions"] = result.get("lime_contributions", [])
         insert_res = db["prediction_results"].insert_one(pred_dict)
@@ -826,6 +830,7 @@ def predict_registered_patient(
                     "feature_contributions": result["feature_contributions"],
                     "shap_values": shap_dict,
                     "lime_values": lime_dict,
+                    "explanation_method": result.get("explanation_method"),
                     "explanations": result.get("explanations", []),
                     "updatedAt": utcnow(),
                 }
@@ -842,6 +847,7 @@ def predict_registered_patient(
         "predicted_label": result["predicted_label"],
         "risk_level": result["risk_level"],
         "base_value": result.get("base_value"),
+        "explanation_method": result.get("explanation_method"),
         "feature_contributions": result["feature_contributions"],
         "top_contributing_features": result["top_contributing_features"],
         "shap_values": shap_dict,
@@ -870,6 +876,7 @@ def explain_clinical_risk(
         "risk_level": result["risk_level"],
         "predicted_label": result["predicted_label"],
         "base_value": result.get("base_value"),
+        "explanation_method": result.get("explanation_method"),
         "feature_contributions": result["feature_contributions"],
         "shap_values": result.get("shap_values", {}),
         "lime_values": result.get("lime_values", {}),
