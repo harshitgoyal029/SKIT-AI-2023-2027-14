@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiRequest } from "../../services/api";
+import GlobalShapImportance from "../GlobalShapImportance";
 
 const ClinicianDashboardView = ({ currentUser }) => {
     const [patients, setPatients] = useState([]);
@@ -125,6 +126,8 @@ const ClinicianDashboardView = ({ currentUser }) => {
                     <small>Records with a stored model risk score</small>
                 </div>
             </div>
+
+            <GlobalShapImportance />
 
             {notice && <div className="form-success" role="status">{notice}</div>}
 

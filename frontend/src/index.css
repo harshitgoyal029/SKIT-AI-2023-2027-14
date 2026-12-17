@@ -1620,6 +1620,19 @@ select {
 
     .shap-waterfall { padding: 16px; }
 
+    .global-shap-card { padding: 16px; }
+
+    .global-shap-list li {
+        grid-template-columns: minmax(0, 1fr) 60px;
+        gap: 6px 10px;
+    }
+
+    .global-shap-name { grid-column: 1 / -1; }
+
+    .global-shap-track { grid-column: 1; }
+
+    .global-shap-value { grid-column: 2; }
+
     .shap-waterfall-axis { margin: 18px 0 8px; }
 
     .shap-waterfall-row {
@@ -3094,6 +3107,93 @@ select {
     color: #94a3b8;
     font-size: 12px;
 }
+
+.global-shap-card {
+    padding: 22px;
+    border: 1px solid #e2e8f0;
+    border-radius: 14px;
+    background: #fff;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+}
+
+.global-shap-heading {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 16px;
+}
+
+.global-shap-heading h3 {
+    margin: 4px 0;
+    color: #0f172a;
+    font-size: 18px;
+}
+
+.global-shap-heading p,
+.global-shap-note,
+.global-shap-empty {
+    margin: 0;
+    color: #64748b;
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.global-shap-model {
+    padding: 6px 10px;
+    border-radius: 999px;
+    background: #f1f5f9;
+    color: #475569;
+    font-size: 11px;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.global-shap-list {
+    display: grid;
+    gap: 12px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.global-shap-list li {
+    display: grid;
+    grid-template-columns: minmax(140px, 220px) minmax(100px, 1fr) 64px;
+    align-items: center;
+    gap: 12px;
+}
+
+.global-shap-name {
+    overflow: hidden;
+    color: #334155;
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.global-shap-track {
+    overflow: hidden;
+    height: 10px;
+    border-radius: 999px;
+    background: #f1f5f9;
+}
+
+.global-shap-track i {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, #14b8a6, #0f766e);
+}
+
+.global-shap-value {
+    color: #475569;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+}
+
+.global-shap-note { margin-top: 16px; }
 
 .clinician-registry-card {
     background: #ffffff;
