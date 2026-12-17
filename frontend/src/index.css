@@ -1507,6 +1507,102 @@ select {
     margin: 0;
 }
 
+.shap-waterfall {
+    margin-top: 18px;
+    padding: 22px 24px;
+    border: 1px solid #e7eaf0;
+    border-radius: 16px;
+    background: #fff;
+}
+
+.shap-waterfall-heading {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+}
+
+.shap-waterfall-heading h4 {
+    margin: 0 0 4px;
+    color: #202735;
+    font-size: 16px;
+}
+
+.shap-waterfall-heading p,
+.shap-waterfall-footnote {
+    margin: 0;
+    color: #697181;
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.shap-waterfall-heading > strong {
+    color: #0f766e;
+    font-size: 13px;
+    white-space: nowrap;
+}
+
+.shap-waterfall-axis {
+    display: flex;
+    justify-content: space-between;
+    margin: 22px 112px 8px 190px;
+    color: #8a91a0;
+    font-size: 10px;
+}
+
+.shap-waterfall-rows {
+    display: grid;
+    gap: 9px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.shap-waterfall-row {
+    display: grid;
+    grid-template-columns: 180px minmax(100px, 1fr) 104px;
+    align-items: center;
+    gap: 10px;
+    min-height: 24px;
+}
+
+.shap-waterfall-feature {
+    overflow: hidden;
+    color: #364152;
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.shap-waterfall-track {
+    position: relative;
+    height: 16px;
+    border-radius: 999px;
+    background: linear-gradient(to right, transparent 49.7%, #c9ced8 49.7%, #c9ced8 50.3%, transparent 50.3%), #f3f5f8;
+}
+
+.shap-waterfall-bar {
+    position: absolute;
+    top: 3px;
+    height: 10px;
+    min-width: 2px;
+    border-radius: 999px;
+}
+
+.shap-waterfall-bar.positive { background: #dc2626; }
+.shap-waterfall-bar.negative { background: #2563eb; }
+
+.shap-waterfall-value {
+    text-align: right;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.shap-waterfall-value.positive { color: #b91c1c; }
+.shap-waterfall-value.negative { color: #1d4ed8; }
+
+.shap-waterfall-footnote { margin-top: 16px; }
+
 @media (max-width: 760px) {
     .shap-chart-card {
         padding: 16px;
@@ -1521,6 +1617,21 @@ select {
         grid-template-columns: 1fr 48px;
         gap: 8px;
     }
+
+    .shap-waterfall { padding: 16px; }
+
+    .shap-waterfall-axis { margin: 18px 0 8px; }
+
+    .shap-waterfall-row {
+        grid-template-columns: minmax(0, 1fr) 92px;
+        gap: 5px 8px;
+    }
+
+    .shap-waterfall-feature { grid-column: 1 / -1; }
+
+    .shap-waterfall-track { grid-column: 1; }
+
+    .shap-waterfall-value { grid-column: 2; }
 
     .shap-feature-name {
         grid-column: 1 / -1;

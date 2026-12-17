@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import ShapChart from "../ShapChart";
 import EcgAnalysis from "../EcgAnalysis";
 import AIReport from "../AIReport";
+import ShapWaterfall from "../ShapWaterfall";
 import { apiRequest } from "../../services/api";
 
 const DoctorDashboardView = ({ patient, currentUser }) => {
@@ -290,6 +291,10 @@ const DoctorDashboardView = ({ patient, currentUser }) => {
                             <p>No stored feature attributions are available for this patient yet.</p>
                         )}
                         <ShapChart features={dashboardData.explainability.topFeatures} method={dashboardData.explainability.method} />
+                        <ShapWaterfall
+                            points={explainability?.waterfall_points}
+                            predictionScore={explainability?.risk_score}
+                        />
                     </div>
                 </div>
             )}
