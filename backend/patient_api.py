@@ -111,6 +111,29 @@ def _contributions_to_shap_dict(contributions: Any) -> dict[str, float]:
     return {}
 
 
+def _build_waterfall_points(base_value: float, contributions: dict[str, float]) -> list[dict]:
+    """Build cumulative attribution steps from a baseline and signed feature values."""
+    running_score = float(base_value)
+    points = [{
+        "step": 0,
+        "feature": "Baseline",
+        "contribution": 0.0,
+        "running_score": round(running_score, 4),
+    }]
+
+    ranked = sorted(contributions.items(), key=lambda item: abs(item[1]), reverse=True)
+    for index, (feature, contribution) in enumerate(ranked, start=1):
+        running_score += contribution
+        points.append({
+            "step": index,
+            "feature": feature,
+            "contribution": round(contribution, 4),
+            "running_score": round(running_score, 4),
+        })
+
+    return points
+
+
 def _serialize_patient(doc: dict) -> dict:
     """Format a patient document for API consumers and frontend compatibility."""
     if not doc:
@@ -374,10 +397,7 @@ def assess_patient(
     # Save to prediction_results with granular SHAP and LIME attributions
     try:
         from database import save_prediction_explanation
-        waterfall_list = [
-            {"step": i, "feature": feat, "contribution": val, "running_score": round(assessment["risk_score"] * ((i + 1) / max(len(shap_dict), 1)), 3)}
-            for i, (feat, val) in enumerate(shap_dict.items())
-        ]
+        waterfall_list = _build_waterfall_points(base_value, shap_dict)
         pred_data = {
             "model_name": "clinical_dnn",
             "model_version": "1.0.0",
@@ -493,6 +513,7 @@ def get_patient_explainability(
         waterfall = explanation.get("waterfall_points") or []
         base_value = explanation.get("base_value", 0.35)
 
+    waterfall = _build_waterfall_points(float(base_value), attr_values)
     formatted_features = []
     for feat, val in attr_values.items():
         v = float(val)

@@ -8,7 +8,12 @@ Validates function responses, schema formats matching ShapChart.jsx, and error h
 import pytest
 import mongomock
 from fastapi import HTTPException
-from patient_api import assess_patient, get_patient_explainability, get_global_shap_importance_api
+from patient_api import (
+    _build_waterfall_points,
+    assess_patient,
+    get_patient_explainability,
+    get_global_shap_importance_api,
+)
 
 
 @pytest.fixture
@@ -52,6 +57,15 @@ def mock_db():
 
 
 class TestPatientExplainabilityApi:
+    def test_waterfall_accumulates_signed_values_from_baseline(self):
+        points = _build_waterfall_points(0.3, {"age": 0.1, "activity": -0.05})
+
+        assert points == [
+            {"step": 0, "feature": "Baseline", "contribution": 0.0, "running_score": 0.3},
+            {"step": 1, "feature": "age", "contribution": 0.1, "running_score": 0.4},
+            {"step": 2, "feature": "activity", "contribution": -0.05, "running_score": 0.35},
+        ]
+
     def test_get_explainability_success(self, mock_db):
         data = get_patient_explainability("CVD-TEST-99", db=mock_db)
 
