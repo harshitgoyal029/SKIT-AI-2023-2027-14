@@ -266,31 +266,61 @@ def get_collection_stats(db: Database | None = None) -> dict:
     return stats
 
 
-def get_patient_clinical_history(patient_id: str, limit: int = 10) -> list:
+def get_extended_collection_stats(db: Database | None = None) -> dict[str, int]:
+    """Return document counts across all 9 project collections including AI medical reports."""
+    target_db = db if db is not None else database
+    collections = [
+        "users", "patients", "patient_profiles", "health_profiles",
+        "medical_documents", "clinical_records", "ecg_recordings",
+        "prediction_results", "medical_reports",
+    ]
+    stats: dict[str, int] = {}
+    for name in collections:
+        try:
+            stats[name] = target_db[name].count_documents({})
+        except Exception:
+            stats[name] = 0
+    return stats
+
+
+def get_patient_clinical_history(
+    patient_id: str,
+    limit: int = 10,
+    db: Database | None = None,
+) -> list:
     """Return a patient's most recent clinical records, newest first.
 
     Uses the (patient_id, recorded_at) compound index created in
-    init_indexes() so this stays fast even as the collection grows.
+    init_indexes() and resolves dual _id / patientId variants.
     """
+    target_db = db if db is not None else database
+    variants = resolve_patient_id_variants(patient_id, db=target_db)
+    pid_filter = variants[0] if len(variants) == 1 else {"$in": variants}
     cursor = (
-        database["clinical_records"]
-        .find({"patient_id": patient_id})
+        target_db["clinical_records"]
+        .find({"patient_id": pid_filter})
         .sort("recorded_at", -1)
         .limit(limit)
     )
     return list(cursor)
 
 
-def get_patient_ecg_history(patient_id: str, limit: int = 10) -> list:
+def get_patient_ecg_history(
+    patient_id: str,
+    limit: int = 10,
+    db: Database | None = None,
+) -> list:
     """Return a patient's most recent ECG recordings, newest first.
 
     Uses the (patient_id, uploaded_at) compound index created in
-    init_indexes(). Added ahead of the ECG prediction endpoint (not yet
-    built) so that groundwork is ready when someone wires it up.
+    init_indexes() and resolves dual _id / patientId variants.
     """
+    target_db = db if db is not None else database
+    variants = resolve_patient_id_variants(patient_id, db=target_db)
+    pid_filter = variants[0] if len(variants) == 1 else {"$in": variants}
     cursor = (
-        database["ecg_recordings"]
-        .find({"patient_id": patient_id})
+        target_db["ecg_recordings"]
+        .find({"patient_id": pid_filter})
         .sort("uploaded_at", -1)
         .limit(limit)
     )
@@ -650,4 +680,128 @@ def safe_find(
 
     docs = _run()
     return normalize_mongo_cursor(docs) if normalize else docs
+
+
+# ── Sprint 4: Full Backend-Database Connection (AI Reports & Unified Records) ──
+
+
+def save_medical_report(
+    patient_id: str,
+    report_doc: dict[str, Any],
+    db: Database | None = None,
+) -> tuple[str | None, str]:
+    """Persist an AI-generated medical report to `medical_reports` with retry resilience.
+
+    Returns `(report_id, created_at_iso)`.
+    """
+    from datetime import datetime, timezone
+
+    target_db = db if db is not None else database
+    created_at = report_doc.get("created_at") or datetime.now(timezone.utc)
+    payload = dict(report_doc)
+    payload["patient_id"] = patient_id
+    payload["created_at"] = created_at
+
+    @with_db_retry(max_retries=2, base_delay=0.15)
+    def _insert():
+        return target_db["medical_reports"].insert_one(payload)
+
+    report_id: str | None = None
+    try:
+        res = _insert()
+        report_id = str(res.inserted_id)
+    except Exception as exc:
+        logger.warning("Failed to persist medical report for '%s': %s", patient_id, exc)
+
+    created_iso = (
+        created_at.isoformat() if isinstance(created_at, datetime) else str(created_at)
+    )
+    return report_id, created_iso
+
+
+def get_patient_report_history(
+    patient_id: str,
+    limit: int = 50,
+    db: Database | None = None,
+) -> list[dict[str, Any]]:
+    """Retrieve stored AI medical reports for a patient using dual-ID resolution."""
+    target_db = db if db is not None else database
+    variants = resolve_patient_id_variants(patient_id, db=target_db)
+    pid_filter = variants[0] if len(variants) == 1 else {"$in": variants}
+
+    @with_db_retry(max_retries=2, base_delay=0.15)
+    def _query():
+        return list(
+            target_db["medical_reports"]
+            .find({"patient_id": pid_filter})
+            .sort("created_at", -1)
+            .limit(limit)
+        )
+
+    docs = _query()
+    items: list[dict[str, Any]] = []
+    for doc in docs:
+        cleaned = serialize_object_id(doc)
+        cleaned["report_id"] = cleaned.pop("_id", cleaned.get("report_id"))
+        items.append(cleaned)
+    return items
+
+
+def get_medical_report_by_id(
+    report_id: Any,
+    db: Database | None = None,
+) -> dict[str, Any] | None:
+    """Fetch a single AI medical report document by MongoDB ObjectId."""
+    from bson import ObjectId
+
+    target_db = db if db is not None else database
+    oid = ObjectId(report_id) if not isinstance(report_id, ObjectId) else report_id
+
+    @with_db_retry(max_retries=2, base_delay=0.15)
+    def _find():
+        return target_db["medical_reports"].find_one({"_id": oid})
+
+    return _find()
+
+
+def get_patient_full_record(
+    identifier: str,
+    history_limit: int = 10,
+    db: Database | None = None,
+) -> dict[str, Any] | None:
+    """Aggregate a patient's complete multi-modal record across all core MongoDB collections.
+
+    Unifies:
+      - `patients`: demographic & latest triage profile
+      - `clinical_records`: chronological vital measurements
+      - `ecg_recordings`: 12-lead ECG metadata
+      - `prediction_results`: ML predictions & SHAP/LIME attributions
+      - `medical_reports`: AI-generated clinical/patient summaries
+    """
+    target_db = db if db is not None else database
+    patient = get_patient_by_identifier(identifier, db=target_db)
+    if not patient:
+        return None
+
+    pid = patient.get("patientId") or str(patient["_id"])
+    clinical_records = get_patient_clinical_history(pid, limit=history_limit, db=target_db)
+    ecg_recordings = get_patient_ecg_history(pid, limit=history_limit, db=target_db)
+    predictions = get_patient_prediction_history(pid, limit=history_limit, db=target_db)
+    reports = get_patient_report_history(pid, limit=history_limit, db=target_db)
+
+    return {
+        "patient": normalize_mongo_doc(patient, keep_raw_id=True),
+        "patientId": pid,
+        "clinical_records": normalize_mongo_cursor(clinical_records),
+        "ecg_recordings": normalize_mongo_cursor(ecg_recordings),
+        "prediction_results": normalize_mongo_cursor(predictions),
+        "medical_reports": reports,
+        "counts": {
+            "clinical_records": len(clinical_records),
+            "ecg_recordings": len(ecg_recordings),
+            "prediction_results": len(predictions),
+            "medical_reports": len(reports),
+        },
+    }
+
 
