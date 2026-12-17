@@ -223,30 +223,70 @@ def check_connection_health(db: Database | None = None) -> dict:
 
 
 
-def init_indexes() -> None:
-    """Create indexes needed for correctness and performance.
+def init_indexes(db: Database | None = None) -> dict[str, list[str]]:
+    """Create all indexes needed for correctness and Sprint 5 fast-search performance.
 
     Called once on application startup. Safe to call multiple times —
     MongoDB skips indexes that already exist.
     """
-    database["users"].create_index("email", unique=True)
-    database["patient_profiles"].create_index("user_id", unique=True)
-    database["health_profiles"].create_index("patient_id", unique=True)
-    database["medical_documents"].create_index("patient_id")
-    database["medical_documents"].create_index("stored_name", unique=True)
-    database["clinical_records"].create_index("patient_id")
-    database["clinical_records"].create_index([("patient_id", 1), ("recorded_at", -1)])
-    database["ecg_recordings"].create_index("patient_id")
-    database["ecg_recordings"].create_index("stored_name", unique=True)
-    database["ecg_recordings"].create_index([("patient_id", 1), ("uploaded_at", -1)])
-    database["prediction_results"].create_index("patient_id")
-    database["prediction_results"].create_index([("patient_id", 1), ("created_at", -1)])
-    database["prediction_results"].create_index([("model_name", 1), ("created_at", -1)])
-    database["patients"].create_index("patientId", unique=True)
-    database["patients"].create_index([("createdAt", -1)])
-    database["patients"].create_index("riskLevel")
-    database["medical_reports"].create_index("patient_id")
-    database["medical_reports"].create_index([("patient_id", 1), ("created_at", -1)])
+    target_db = db if db is not None else database
+    created: dict[str, list[str]] = {}
+
+    created["users"] = [
+        target_db["users"].create_index("email", unique=True),
+    ]
+    created["patient_profiles"] = [
+        target_db["patient_profiles"].create_index("user_id", unique=True),
+    ]
+    created["health_profiles"] = [
+        target_db["health_profiles"].create_index("patient_id", unique=True),
+    ]
+    created["medical_documents"] = [
+        target_db["medical_documents"].create_index("patient_id"),
+        target_db["medical_documents"].create_index("stored_name", unique=True),
+    ]
+    created["clinical_records"] = [
+        target_db["clinical_records"].create_index("patient_id"),
+        target_db["clinical_records"].create_index([("patient_id", 1), ("recorded_at", -1)]),
+        target_db["clinical_records"].create_index([("resting_bp", 1), ("cholesterol", 1)]),
+    ]
+    created["ecg_recordings"] = [
+        target_db["ecg_recordings"].create_index("patient_id"),
+        target_db["ecg_recordings"].create_index("stored_name", unique=True),
+        target_db["ecg_recordings"].create_index([("patient_id", 1), ("uploaded_at", -1)]),
+    ]
+    created["prediction_results"] = [
+        target_db["prediction_results"].create_index("patient_id"),
+        target_db["prediction_results"].create_index([("patient_id", 1), ("created_at", -1)]),
+        target_db["prediction_results"].create_index([("model_name", 1), ("created_at", -1)]),
+        target_db["prediction_results"].create_index([("risk_level", 1), ("created_at", -1)]),
+        target_db["prediction_results"].create_index([("modality", 1), ("created_at", -1)]),
+    ]
+    created["patients"] = [
+        target_db["patients"].create_index("patientId", unique=True),
+        target_db["patients"].create_index([("createdAt", -1)]),
+        target_db["patients"].create_index("riskLevel"),
+        target_db["patients"].create_index("name"),
+        target_db["patients"].create_index("email"),
+        target_db["patients"].create_index([("riskLevel", 1), ("createdAt", -1)]),
+        target_db["patients"].create_index([("risk_level", 1), ("createdAt", -1)]),
+    ]
+    try:
+        text_idx = target_db["patients"].create_index(
+            [("name", "text"), ("patientId", "text")],
+            name="patients_text_search",
+        )
+        created["patients"].append(text_idx)
+    except Exception:
+        pass
+
+    created["medical_reports"] = [
+        target_db["medical_reports"].create_index("patient_id"),
+        target_db["medical_reports"].create_index([("patient_id", 1), ("created_at", -1)]),
+        target_db["medical_reports"].create_index("risk_level"),
+        target_db["medical_reports"].create_index([("audience", 1), ("created_at", -1)]),
+    ]
+    return created
 
 
 def get_collection_stats(db: Database | None = None) -> dict:
@@ -266,31 +306,61 @@ def get_collection_stats(db: Database | None = None) -> dict:
     return stats
 
 
-def get_patient_clinical_history(patient_id: str, limit: int = 10) -> list:
+def get_extended_collection_stats(db: Database | None = None) -> dict[str, int]:
+    """Return document counts across all 9 project collections including AI medical reports."""
+    target_db = db if db is not None else database
+    collections = [
+        "users", "patients", "patient_profiles", "health_profiles",
+        "medical_documents", "clinical_records", "ecg_recordings",
+        "prediction_results", "medical_reports",
+    ]
+    stats: dict[str, int] = {}
+    for name in collections:
+        try:
+            stats[name] = target_db[name].count_documents({})
+        except Exception:
+            stats[name] = 0
+    return stats
+
+
+def get_patient_clinical_history(
+    patient_id: str,
+    limit: int = 10,
+    db: Database | None = None,
+) -> list:
     """Return a patient's most recent clinical records, newest first.
 
     Uses the (patient_id, recorded_at) compound index created in
-    init_indexes() so this stays fast even as the collection grows.
+    init_indexes() and resolves dual _id / patientId variants.
     """
+    target_db = db if db is not None else database
+    variants = resolve_patient_id_variants(patient_id, db=target_db)
+    pid_filter = variants[0] if len(variants) == 1 else {"$in": variants}
     cursor = (
-        database["clinical_records"]
-        .find({"patient_id": patient_id})
+        target_db["clinical_records"]
+        .find({"patient_id": pid_filter})
         .sort("recorded_at", -1)
         .limit(limit)
     )
     return list(cursor)
 
 
-def get_patient_ecg_history(patient_id: str, limit: int = 10) -> list:
+def get_patient_ecg_history(
+    patient_id: str,
+    limit: int = 10,
+    db: Database | None = None,
+) -> list:
     """Return a patient's most recent ECG recordings, newest first.
 
     Uses the (patient_id, uploaded_at) compound index created in
-    init_indexes(). Added ahead of the ECG prediction endpoint (not yet
-    built) so that groundwork is ready when someone wires it up.
+    init_indexes() and resolves dual _id / patientId variants.
     """
+    target_db = db if db is not None else database
+    variants = resolve_patient_id_variants(patient_id, db=target_db)
+    pid_filter = variants[0] if len(variants) == 1 else {"$in": variants}
     cursor = (
-        database["ecg_recordings"]
-        .find({"patient_id": patient_id})
+        target_db["ecg_recordings"]
+        .find({"patient_id": pid_filter})
         .sort("uploaded_at", -1)
         .limit(limit)
     )
@@ -650,4 +720,208 @@ def safe_find(
 
     docs = _run()
     return normalize_mongo_cursor(docs) if normalize else docs
+
+
+# ── Sprint 4: Full Backend-Database Connection (AI Reports & Unified Records) ──
+
+
+def save_medical_report(
+    patient_id: str,
+    report_doc: dict[str, Any],
+    db: Database | None = None,
+) -> tuple[str | None, str]:
+    """Persist an AI-generated medical report to `medical_reports` with retry resilience.
+
+    Returns `(report_id, created_at_iso)`.
+    """
+    from datetime import datetime, timezone
+
+    target_db = db if db is not None else database
+    created_at = report_doc.get("created_at") or datetime.now(timezone.utc)
+    payload = dict(report_doc)
+    payload["patient_id"] = patient_id
+    payload["created_at"] = created_at
+
+    @with_db_retry(max_retries=2, base_delay=0.15)
+    def _insert():
+        return target_db["medical_reports"].insert_one(payload)
+
+    report_id: str | None = None
+    try:
+        res = _insert()
+        report_id = str(res.inserted_id)
+    except Exception as exc:
+        logger.warning("Failed to persist medical report for '%s': %s", patient_id, exc)
+
+    created_iso = (
+        created_at.isoformat() if isinstance(created_at, datetime) else str(created_at)
+    )
+    return report_id, created_iso
+
+
+def get_patient_report_history(
+    patient_id: str,
+    limit: int = 50,
+    db: Database | None = None,
+) -> list[dict[str, Any]]:
+    """Retrieve stored AI medical reports for a patient using dual-ID resolution."""
+    target_db = db if db is not None else database
+    variants = resolve_patient_id_variants(patient_id, db=target_db)
+    pid_filter = variants[0] if len(variants) == 1 else {"$in": variants}
+
+    @with_db_retry(max_retries=2, base_delay=0.15)
+    def _query():
+        return list(
+            target_db["medical_reports"]
+            .find({"patient_id": pid_filter})
+            .sort("created_at", -1)
+            .limit(limit)
+        )
+
+    docs = _query()
+    items: list[dict[str, Any]] = []
+    for doc in docs:
+        cleaned = serialize_object_id(doc)
+        cleaned["report_id"] = cleaned.pop("_id", cleaned.get("report_id"))
+        items.append(cleaned)
+    return items
+
+
+def get_medical_report_by_id(
+    report_id: Any,
+    db: Database | None = None,
+) -> dict[str, Any] | None:
+    """Fetch a single AI medical report document by MongoDB ObjectId."""
+    from bson import ObjectId
+
+    target_db = db if db is not None else database
+    oid = ObjectId(report_id) if not isinstance(report_id, ObjectId) else report_id
+
+    @with_db_retry(max_retries=2, base_delay=0.15)
+    def _find():
+        return target_db["medical_reports"].find_one({"_id": oid})
+
+    return _find()
+
+
+def get_patient_full_record(
+    identifier: str,
+    history_limit: int = 10,
+    db: Database | None = None,
+) -> dict[str, Any] | None:
+    """Aggregate a patient's complete multi-modal record across all core MongoDB collections.
+
+    Unifies:
+      - `patients`: demographic & latest triage profile
+      - `clinical_records`: chronological vital measurements
+      - `ecg_recordings`: 12-lead ECG metadata
+      - `prediction_results`: ML predictions & SHAP/LIME attributions
+      - `medical_reports`: AI-generated clinical/patient summaries
+    """
+    target_db = db if db is not None else database
+    patient = get_patient_by_identifier(identifier, db=target_db)
+    if not patient:
+        return None
+
+    pid = patient.get("patientId") or str(patient["_id"])
+    clinical_records = get_patient_clinical_history(pid, limit=history_limit, db=target_db)
+    ecg_recordings = get_patient_ecg_history(pid, limit=history_limit, db=target_db)
+    predictions = get_patient_prediction_history(pid, limit=history_limit, db=target_db)
+    reports = get_patient_report_history(pid, limit=history_limit, db=target_db)
+
+    return {
+        "patient": normalize_mongo_doc(patient, keep_raw_id=True),
+        "patientId": pid,
+        "clinical_records": normalize_mongo_cursor(clinical_records),
+        "ecg_recordings": normalize_mongo_cursor(ecg_recordings),
+        "prediction_results": normalize_mongo_cursor(predictions),
+        "medical_reports": reports,
+        "counts": {
+            "clinical_records": len(clinical_records),
+            "ecg_recordings": len(ecg_recordings),
+            "prediction_results": len(predictions),
+            "medical_reports": len(reports),
+        },
+    }
+
+
+# ── Sprint 5: Faster Search Setup & Indexed Query Helpers ────────
+
+
+def fast_search_patients(
+    search: str | None = None,
+    risk_level: str | None = None,
+    limit: int = 50,
+    skip: int = 0,
+    prefix_match: bool = False,
+    db: Database | None = None,
+) -> tuple[int, list[dict[str, Any]]]:
+    """Search and paginate patients using Sprint 5 compound/prefix indexes.
+
+    When `prefix_match=True`, regex patterns are left-anchored (`^...`) so
+    MongoDB B-tree indexes on `name` and `patientId` can execute index range scans.
+    """
+    import re
+
+    target_db = db if db is not None else database
+    conditions: list[dict[str, Any]] = []
+
+    if search and search.strip():
+        safe_search = re.escape(search.strip())
+        pattern = f"^{safe_search}" if prefix_match else safe_search
+        conditions.append({
+            "$or": [
+                {"name": {"$regex": pattern, "$options": "i"}},
+                {"patientId": {"$regex": pattern, "$options": "i"}},
+            ]
+        })
+
+    if risk_level and risk_level.strip():
+        rl = risk_level.strip()
+        conditions.append({
+            "$or": [
+                {"riskLevel": rl},
+                {"risk_level": rl},
+            ]
+        })
+
+    if len(conditions) == 1:
+        query: dict[str, Any] = conditions[0]
+    elif len(conditions) > 1:
+        query = {"$and": conditions}
+    else:
+        query = {}
+
+    total = target_db["patients"].count_documents(query)
+    cursor = (
+        target_db["patients"]
+        .find(query)
+        .sort("createdAt", -1)
+        .skip(skip)
+        .limit(limit)
+    )
+    return total, list(cursor)
+
+
+def search_predictions_by_risk(
+    risk_level: str,
+    model_name: str | None = None,
+    limit: int = 50,
+    db: Database | None = None,
+) -> list[dict[str, Any]]:
+    """Retrieve predictions filtered by risk_level using Sprint 5 `(risk_level, created_at)` index."""
+    target_db = db if db is not None else database
+    query: dict[str, Any] = {"risk_level": risk_level}
+    if model_name:
+        query["model_name"] = model_name
+
+    cursor = (
+        target_db["prediction_results"]
+        .find(query)
+        .sort("created_at", -1)
+        .limit(limit)
+    )
+    return normalize_mongo_cursor(list(cursor))
+
+
 

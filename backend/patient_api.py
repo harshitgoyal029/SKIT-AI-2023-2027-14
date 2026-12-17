@@ -243,39 +243,23 @@ def create_patient(
 def list_patients(
     search: Optional[str] = Query(default=None, description="Search by patient name or patientId"),
     risk_level: Optional[str] = Query(default=None, description="Filter by risk level (e.g. 'High Risk')"),
+    prefix_match: bool = Query(default=False, description="Use anchored prefix index scan for fast lookups"),
     limit: int = Query(default=50, ge=1, le=200),
     skip: int = Query(default=0, ge=0),
     db: Database = Depends(get_db),
 ) -> dict:
-    """Retrieve all registered patients with optional filtering, search, and pagination."""
-    conditions = []
-    if search and search.strip():
-        safe_search = re.escape(search.strip())
-        conditions.append({
-            "$or": [
-                {"name": {"$regex": safe_search, "$options": "i"}},
-                {"patientId": {"$regex": safe_search, "$options": "i"}},
-            ]
-        })
-    if risk_level and risk_level.strip():
-        rl = risk_level.strip()
-        conditions.append({
-            "$or": [
-                {"riskLevel": rl},
-                {"risk_level": rl},
-            ]
-        })
+    """Retrieve all registered patients using indexed filtering, search, and pagination."""
+    from database import fast_search_patients
 
-    if len(conditions) == 1:
-        query = conditions[0]
-    elif len(conditions) > 1:
-        query = {"$and": conditions}
-    else:
-        query = {}
-
-    total = db["patients"].count_documents(query)
-    cursor = db["patients"].find(query).sort("createdAt", -1).skip(skip).limit(limit)
-    patients = [_serialize_patient(doc) for doc in cursor]
+    total, docs = fast_search_patients(
+        search=search,
+        risk_level=risk_level,
+        limit=limit,
+        skip=skip,
+        prefix_match=prefix_match,
+        db=db,
+    )
+    patients = [_serialize_patient(doc) for doc in docs]
 
     return {
         "total": total,
@@ -552,6 +536,24 @@ def get_patient_explainability(
         "top_contributing_features": patient.get("top_contributing_features", []),
         "waterfall_points": waterfall,
     }
+
+
+@router.get("/{identifier}/full-record", response_model=None)
+def get_patient_full_record_api(
+    identifier: str,
+    history_limit: int = Query(default=10, ge=1, le=50),
+    db: Database = Depends(get_db),
+) -> dict:
+    """Retrieve a unified patient profile with clinical, ECG, prediction, and AI report histories."""
+    from database import get_patient_full_record
+
+    record = get_patient_full_record(identifier, history_limit=history_limit, db=db)
+    if not record:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Patient '{identifier}' was not found.",
+        )
+    return record
 
 
 # ── Standalone App Fallback ──────────────────────────────────────
