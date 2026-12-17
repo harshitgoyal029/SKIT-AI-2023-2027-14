@@ -237,4 +237,20 @@ Collection document counts:
 3. **Diagnostic Healthcheck & Active Client Fix (`backend/database.py`, `backend/main.py`)**: Fixed `check_connection_health()` to ping `target_db.client`, upgraded `/health/db` to `ping_db_resilient()`, added `/health/db/full`, and added startup transient retry in `verify_connection()`.
 4. **Integration Regression Tests (`backend/tests/test_db_integration_fixes.py`)**: Added 7 integration tests validating all fixes (**140 passed, 0 failed**).
 
+---
+
+## 7. Sprint 4 (Part 2) & Sprint 5: Full Backend-DB Connection & Faster Search Indexing (05/12/2026 – 17/12/2026)
+
+**Form 2 Tasks:**
+- **Sprint 4 (05/12/2026 – 16/12/2026):** *"Full backend-database connection — Will connect the full connection btw backend and database."*
+- **Sprint 5 (17/12/2026 – 28/12/2026):** *"Faster search setup — Will add indexing so data can be found and loaded quickly."*
+
+### 7.1 Completed Implementations
+1. **Centralized AI Medical Report Persistence (`backend/database.py`, `backend/report_api.py`)**: Implemented `save_medical_report()`, `get_patient_report_history()`, and `get_medical_report_by_id()` with retry resilience and dual-ID resolution (`_id` / `patientId`).
+2. **Unified Patient Multi-Modal Aggregator (`backend/database.py`, `backend/patient_api.py`)**: Added `get_patient_full_record()` and `GET /api/patients/{identifier}/full-record` combining demographics, clinical vitals, 12-lead ECGs, XAI predictions, and AI reports.
+3. **Extended Health & Index Diagnostics (`backend/main.py`, `backend/check_db_health.py`)**: Added `get_extended_collection_stats()` covering all 9 collections, exposed `GET /health/db/indexes`, and updated `check_db_health.py`.
+4. **Sprint 5 Fast Search Indexing (`backend/database.py`, `backend/patient_api.py`)**: Added `name`, `email`, compound `(riskLevel, createdAt)` / `(risk_level, created_at)` / `(resting_bp, cholesterol)` / `(audience, created_at)` and text search indexes in `init_indexes()`, plus `fast_search_patients(..., prefix_match=...)` and `search_predictions_by_risk()`.
+5. **Test Suite Verification (`backend/tests/test_full_db_and_search.py`)**: Added 8 new unit & API tests — total backend suite expanded to **162 passed tests (0 failures)**.
+
+
 
