@@ -17,7 +17,15 @@ from pymongo.database import Database
 
 from auth import require_role
 from config import settings
-from database import get_db, get_patient_by_identifier, resolve_patient_id_variants, serialize_object_id
+from database import (
+    get_db,
+    get_medical_report_by_id,
+    get_patient_by_identifier,
+    get_patient_report_history,
+    resolve_patient_id_variants,
+    save_medical_report,
+    serialize_object_id,
+)
 from ecg_engine import predict_ecg
 from ml_engine import predict_patient
 from models import UserRole, utcnow
@@ -109,13 +117,7 @@ def _persist_report(
         ),
         "created_at": created_at,
     }
-    report_id = None
-    try:
-        res = db["medical_reports"].insert_one(doc)
-        report_id = str(res.inserted_id)
-    except Exception as exc:
-        logger.warning("Failed to persist medical report for '%s': %s", patient_id, exc)
-    return report_id, created_at.isoformat()
+    return save_medical_report(patient_id=patient_id, report_doc=doc, db=db)
 
 
 def _load_patient_context_from_db(
@@ -369,23 +371,11 @@ def report_history(
         UserRole.lab_technician,
         UserRole.admin,
     ):
-        variants = resolve_patient_id_variants(patient_id.strip(), db=db)
-        pid_filter = variants[0] if len(variants) == 1 else {"$in": variants}
+        lookup_id = patient_id.strip()
     else:
-        pid_filter = str(user["_id"])
+        lookup_id = str(user["_id"])
 
-    docs = (
-        db["medical_reports"]
-        .find({"patient_id": pid_filter})
-        .sort("created_at", -1)
-        .limit(50)
-    )
-    items = []
-    for doc in docs:
-        cleaned = serialize_object_id(doc)
-        cleaned["report_id"] = cleaned.pop("_id", cleaned.get("report_id"))
-        items.append(cleaned)
-    return items
+    return get_patient_report_history(lookup_id, limit=50, db=db)
 
 
 @router.get("/{report_id}")
@@ -397,17 +387,19 @@ def get_report_by_id(
     db: Database = Depends(get_db),
 ) -> dict:
     """Retrieve a previously generated medical report by ID."""
-    doc = db["medical_reports"].find_one({"_id": _oid(report_id)})
+    doc = get_medical_report_by_id(_oid(report_id), db=db)
     if not doc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Medical report '{report_id}' not found.",
         )
-    if user.get("role") == UserRole.patient and str(doc.get("patient_id")) != str(user["_id"]):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You do not have access to this medical report.",
-        )
+    if user.get("role") == UserRole.patient:
+        allowed_ids = resolve_patient_id_variants(str(user["_id"]), db=db)
+        if str(doc.get("patient_id")) not in allowed_ids:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You do not have access to this medical report.",
+            )
     cleaned = serialize_object_id(doc)
     cleaned["report_id"] = cleaned.pop("_id", report_id)
     return cleaned

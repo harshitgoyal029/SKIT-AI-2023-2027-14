@@ -554,6 +554,24 @@ def get_patient_explainability(
     }
 
 
+@router.get("/{identifier}/full-record", response_model=None)
+def get_patient_full_record_api(
+    identifier: str,
+    history_limit: int = Query(default=10, ge=1, le=50),
+    db: Database = Depends(get_db),
+) -> dict:
+    """Retrieve a unified patient profile with clinical, ECG, prediction, and AI report histories."""
+    from database import get_patient_full_record
+
+    record = get_patient_full_record(identifier, history_limit=history_limit, db=db)
+    if not record:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Patient '{identifier}' was not found.",
+        )
+    return record
+
+
 # ── Standalone App Fallback ──────────────────────────────────────
 # Allows running directly via `uvicorn patient_api:app` if started independently.
 app = FastAPI(title="Hridaya Rakshak AI Patient API")

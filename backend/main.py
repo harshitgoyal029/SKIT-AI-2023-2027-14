@@ -25,6 +25,7 @@ from config import settings
 from database import (
     check_connection_health,
     get_collection_stats,
+    get_extended_collection_stats,
     init_indexes,
     ping_db_resilient,
     verify_connection,
@@ -141,12 +142,36 @@ def db_full_health_check():
 
 @app.get("/health/stats", tags=["System"])
 def db_stats():
-    """Return document counts for all collections."""
+    """Return document counts for all collections including AI medical reports."""
     try:
         return {
             "status": "ok",
-            "collections": get_collection_stats(),
+            "collections": get_extended_collection_stats(),
         }
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"status": "error", "error": str(exc)},
+        )
+
+
+@app.get("/health/db/indexes", tags=["System"])
+def db_indexes_status():
+    """Return active MongoDB index key definitions across all collections."""
+    from database import database as active_db
+
+    try:
+        indexes: dict[str, list[dict]] = {}
+        for coll_name in get_extended_collection_stats(db=active_db).keys():
+            coll_indexes = []
+            for idx in active_db[coll_name].list_indexes():
+                coll_indexes.append({
+                    "name": idx.get("name"),
+                    "key": list(idx.get("key", {}).items()),
+                    "unique": bool(idx.get("unique", False)),
+                })
+            indexes[coll_name] = coll_indexes
+        return {"status": "ok", "database": active_db.name, "indexes": indexes}
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
