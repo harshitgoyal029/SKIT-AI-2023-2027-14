@@ -30,9 +30,12 @@ const PatientDashboardView = ({ patient, currentUser, activeView = "dashboard" }
         active: "",
     });
 
-    // Message triage and Print preview modals
+    // Message triage, AI Report, and Print preview modals
     const [showContactModal, setShowContactModal] = useState(false);
     const [showReportModal, setShowReportModal] = useState(false);
+    const [aiReport, setAiReport] = useState(null);
+    const [generatingReport, setGeneratingReport] = useState(false);
+    const [multimodalLoading, setMultimodalLoading] = useState(false);
 
     const token = localStorage.getItem("cvd_xai_access_token") || localStorage.getItem("cvd_token");
 
@@ -98,13 +101,19 @@ const PatientDashboardView = ({ patient, currentUser, activeView = "dashboard" }
         const recordId = latestEcgRecord?._id || latestEcgRecord?.id;
         if (!recordId) return () => { active = false; };
 
+        const ext = (latestEcgRecord?.original_name || "").split(".").pop()?.toLowerCase() || "";
+        if (["pdf", "png", "jpg", "jpeg"].includes(ext)) {
+            setEcgPredictionError("Visual ECG document stored. Upload a numeric waveform (.csv, .txt, .npy, .json) for automated interval & risk scoring.");
+            return () => { active = false; };
+        }
+
         apiRequest(`/api/predict/ecg/${encodeURIComponent(recordId)}`)
             .then((data) => { if (active) setEcgPrediction(data); })
             .catch((error) => {
                 if (active) setEcgPredictionError(error.message || "ECG assessment is unavailable.");
             });
         return () => { active = false; };
-    }, [latestEcgRecord?._id, latestEcgRecord?.id]);
+    }, [latestEcgRecord?._id, latestEcgRecord?.id, latestEcgRecord?.original_name]);
 
     // Patient display details
     const patientDisplayName = currentUser?.full_name || currentUser?.name || patient?.name || "Patient";
@@ -201,6 +210,63 @@ const PatientDashboardView = ({ patient, currentUser, activeView = "dashboard" }
 
     const handleDirectPrint = () => {
         printClinicalReport("clinical-report-printable-area");
+    };
+
+    const handleGenerateAiReport = async () => {
+        if (!token) return;
+        setGeneratingReport(true);
+        setStepErrorMsg("");
+        try {
+            const res = await apiRequest("/api/reports/generate", {
+                method: "POST",
+                body: {
+                    patient_info: {
+                        name: patientDisplayName,
+                        age: latestClinical?.age ?? patient?.age,
+                        gender: latestClinical?.sex || patient?.gender,
+                    },
+                    clinical_prediction: latestPrediction || undefined,
+                    ecg_prediction: ecgPrediction || undefined,
+                    audience: "patient",
+                },
+            });
+            setAiReport(res);
+            setStepSuccessMsg("Gemini AI health report generated and ready to preview or print.");
+        } catch (err) {
+            setStepErrorMsg(err.message || "Failed to generate AI health report.");
+        } finally {
+            setGeneratingReport(false);
+        }
+    };
+
+    const handleRunMultimodal = async () => {
+        if (!token || !latestClinical || !ecgPrediction?.ecg_recording_id) return;
+        setMultimodalLoading(true);
+        setStepErrorMsg("");
+        setStepSuccessMsg("");
+        try {
+            await apiRequest("/api/predict/multimodal", {
+                method: "POST",
+                body: {
+                    ecg_recording_id: ecgPrediction.ecg_recording_id,
+                    clinical_data: {
+                        age: Number(latestClinical.age) || 50,
+                        gender: latestClinical.sex === "M" ? "Male" : "Female",
+                        bloodPressure: `${latestClinical.resting_bp || 120}/${Number(modelInputs.diastolicBp) || 80}`,
+                        cholesterol: Number(latestClinical.cholesterol) || 200,
+                        heartRate: Number(latestClinical.max_heart_rate) || ecgPrediction.heart_rate_bpm || 75,
+                        diabetes: latestClinical.fasting_blood_sugar ? "Yes" : "No",
+                        smoking: modelInputs.smoking === "1" ? "Yes" : "No",
+                    },
+                },
+            });
+            await fetchPatientData();
+            setStepSuccessMsg("Multimodal Fusion (Clinical + ECG) assessment completed.");
+        } catch (err) {
+            setStepErrorMsg(err.message || "Failed to run multimodal assessment.");
+        } finally {
+            setMultimodalLoading(false);
+        }
     };
 
     return (
@@ -451,6 +517,26 @@ const PatientDashboardView = ({ patient, currentUser, activeView = "dashboard" }
                                     {submittingStep ? "Calculating..." : "🔄 Re-Calculate Assessment"}
                                 </button>
                             )}
+                            {latestClinical && ecgPrediction?.ecg_recording_id && (
+                                <button
+                                    type="button"
+                                    className="patient-btn outline"
+                                    style={{ fontSize: "13px", padding: "8px 16px" }}
+                                    onClick={handleRunMultimodal}
+                                    disabled={multimodalLoading}
+                                >
+                                    {multimodalLoading ? "Fusing..." : "⚡ Multimodal Fusion"}
+                                </button>
+                            )}
+                            <button
+                                type="button"
+                                className="patient-btn outline"
+                                style={{ fontSize: "13px", padding: "8px 14px" }}
+                                onClick={handleGenerateAiReport}
+                                disabled={generatingReport}
+                            >
+                                {generatingReport ? "Generating..." : "✨ Gemini AI Report"}
+                            </button>
                             <button
                                 type="button"
                                 className="patient-btn outline"
@@ -657,6 +743,32 @@ const PatientDashboardView = ({ patient, currentUser, activeView = "dashboard" }
                             </div>
 
                             {/* Download & Print Summary Section */}
+                            {aiReport?.report && (
+                                <div style={{ background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "14px", padding: "20px" }}>
+                                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: "10px" }}>
+                                        <strong style={{ color: "#0f172a", fontSize: "16px" }}>{aiReport.report.report_title}</strong>
+                                        <span style={{ fontSize: "11px", fontWeight: 700, padding: "3px 10px", borderRadius: "999px", background: aiReport.generation_source === "gemini" ? "#dbeafe" : "#e2e8f0", color: aiReport.generation_source === "gemini" ? "#1d4ed8" : "#334155" }}>
+                                            {aiReport.generation_source === "gemini" ? `Gemini (${aiReport.model_used})` : "Clinical Synthesizer"}
+                                        </span>
+                                    </div>
+                                    <p style={{ margin: "0 0 8px", fontSize: "14px", color: "#1e293b", lineHeight: "1.6" }}>
+                                        {aiReport.report.patient_friendly_summary || aiReport.report.executive_summary}
+                                    </p>
+                                    {aiReport.report.ecg_interpretation && (
+                                        <p style={{ margin: "0 0 8px", fontSize: "13px", color: "#334155" }}>
+                                            <strong>ECG Summary:</strong> {aiReport.report.ecg_interpretation}
+                                        </p>
+                                    )}
+                                    {Array.isArray(aiReport.report.clinical_recommendations) && aiReport.report.clinical_recommendations.length > 0 && (
+                                        <ul style={{ margin: "6px 0 0 18px", fontSize: "13px", color: "#334155" }}>
+                                            {aiReport.report.clinical_recommendations.map((rec, idx) => (
+                                                <li key={idx}>{rec}</li>
+                                            ))}
+                                        </ul>
+                                    )}
+                                </div>
+                            )}
+
                             <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "14px", padding: "20px", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "12px" }}>
                                 <div>
                                     <strong style={{ color: "#0f172a", display: "block" }}>Download Official Clinical Assessment Report</strong>
@@ -745,6 +857,7 @@ const PatientDashboardView = ({ patient, currentUser, activeView = "dashboard" }
                                     latestPrediction={latestPrediction}
                                     hasDiseaseRisk={hasDiseaseRisk}
                                     riskStatusLabel={riskStatusLabel}
+                                    aiGeneratedReport={aiReport}
                                 />
                             </div>
                         </div>
@@ -761,6 +874,7 @@ const PatientDashboardView = ({ patient, currentUser, activeView = "dashboard" }
                     latestPrediction={latestPrediction}
                     hasDiseaseRisk={hasDiseaseRisk}
                     riskStatusLabel={riskStatusLabel}
+                    aiGeneratedReport={aiReport}
                 />
             </div>
         </div>

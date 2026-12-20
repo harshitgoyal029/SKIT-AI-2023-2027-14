@@ -30,6 +30,7 @@ const DataUpload = () => {
     const [loading, setLoading] = useState(false);
     const [successMessage, setSuccessMessage] = useState("");
     const [errorMessage, setErrorMessage] = useState("");
+    const [ecgAnalysisResult, setEcgAnalysisResult] = useState(null);
 
     // Database record history
     const [clinicalRecords, setClinicalRecords] = useState([]);
@@ -162,6 +163,7 @@ const DataUpload = () => {
         e.preventDefault();
         setErrorMessage("");
         setSuccessMessage("");
+        setEcgAnalysisResult(null);
 
         if (!token) {
             setErrorMessage("Please sign in first to upload ECG recordings.");
@@ -169,7 +171,7 @@ const DataUpload = () => {
         }
 
         if (!selectedFile) {
-            setErrorMessage("Please select an ECG file (.csv, .dat, .hea, .txt, .pdf, or image).");
+            setErrorMessage("Please select an ECG file (.csv, .dat, .hea, .txt, .npy, .json, .pdf, or image).");
             return;
         }
 
@@ -189,16 +191,36 @@ const DataUpload = () => {
                 formData.append("duration_seconds", ecgDuration);
             }
 
-            const data = await apiRequest("/api/data/ecg", {
-                method: "POST",
-                body: formData,
-            });
+            const ext = selectedFile.name.split(".").pop()?.toLowerCase() || "";
+            const isNumericSignal = ["csv", "txt", "dat", "hea", "npy", "json"].includes(ext);
 
-            if (!data?.id || !data?.original_name) {
-                throw new Error("ECG upload response is missing the recording details.");
+            if (isNumericSignal) {
+                const data = await apiRequest("/api/predict/ecg/upload", {
+                    method: "POST",
+                    body: formData,
+                });
+
+                if (!data?.ecg_recording_id) {
+                    throw new Error("ECG prediction upload response did not include a recording ID.");
+                }
+
+                setEcgAnalysisResult(data);
+                setSuccessMessage(
+                    `ECG '${selectedFile.name}' uploaded & analyzed (Record ID: ${data.ecg_recording_id}) — ${data.risk_level} (${data.rhythm_classification}, ${data.heart_rate_bpm} BPM).`
+                );
+            } else {
+                const data = await apiRequest("/api/data/ecg", {
+                    method: "POST",
+                    body: formData,
+                });
+
+                if (!data?.id || !data?.original_name) {
+                    throw new Error("ECG upload response is missing the recording details.");
+                }
+
+                setSuccessMessage(`ECG document '${data.original_name}' uploaded (Record ID: ${data.id}).`);
             }
 
-            setSuccessMessage(`ECG file '${data.original_name}' uploaded (Record ID: ${data.id}).`);
             setSelectedFile(null);
             await fetchHistory();
         } catch (err) {
@@ -443,12 +465,12 @@ const DataUpload = () => {
                         <div className="file-dropzone" onClick={() => document.getElementById("ecgFileInput").click()}>
                             <div className="dropzone-icon">📁</div>
                             <h4>{selectedFile ? selectedFile.name : "Click or Drag & Drop ECG file here"}</h4>
-                            <p>Supported file types: .csv, .dat, .hea, .txt, .pdf, .png, .jpg (Max 10 MB)</p>
+                            <p>Supported file types: .csv, .dat, .hea, .txt, .npy, .json, .pdf, .png, .jpg (Max 10 MB)</p>
                             <input
                                 id="ecgFileInput"
                                 type="file"
                                 style={{ display: "none" }}
-                                accept=".csv,.dat,.hea,.txt,.pdf,.png,.jpg,.jpeg"
+                                accept=".csv,.dat,.hea,.txt,.npy,.json,.pdf,.png,.jpg,.jpeg"
                                 onChange={handleEcgFileChange}
                             />
                         </div>
@@ -490,10 +512,28 @@ const DataUpload = () => {
 
                         <div style={{ marginTop: "20px" }}>
                             <button type="submit" className="primary-btn" disabled={loading || !selectedFile} style={{ width: "100%" }}>
-                                {loading ? "Uploading to Server..." : "⬆ Upload ECG Recording to Server & MongoDB"}
+                                {loading ? "Uploading & Analyzing ECG..." : "⬆ Upload & Analyze ECG Recording"}
                             </button>
                         </div>
                     </form>
+
+                    {ecgAnalysisResult && (
+                        <div style={{ marginTop: "20px", padding: "16px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "10px" }}>
+                            <h4 style={{ margin: "0 0 8px", color: "#0f172a" }}>Immediate ECG Analysis Result</h4>
+                            <p style={{ margin: "0 0 8px", fontSize: "14px", color: "#334155" }}>
+                                <strong>Risk Stratification:</strong> {ecgAnalysisResult.risk_level} ({Math.round(ecgAnalysisResult.risk_score * 100)}%) &middot;{" "}
+                                <strong>Rhythm:</strong> {ecgAnalysisResult.rhythm_classification} &middot;{" "}
+                                <strong>Heart Rate:</strong> {ecgAnalysisResult.heart_rate_bpm} BPM
+                            </p>
+                            {Array.isArray(ecgAnalysisResult.clinical_findings) && ecgAnalysisResult.clinical_findings.length > 0 && (
+                                <ul style={{ margin: "6px 0 0 18px", fontSize: "13px", color: "#475569" }}>
+                                    {ecgAnalysisResult.clinical_findings.map((finding, idx) => (
+                                        <li key={idx}>{finding}</li>
+                                    ))}
+                                </ul>
+                            )}
+                        </div>
+                    )}
                 </div>
             )}
 

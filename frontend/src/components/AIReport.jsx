@@ -1,10 +1,60 @@
-import React, { useMemo } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { printClinicalReport } from "../utils/printReport";
 import { buildAiReportData } from "../utils/aiReport";
+import { apiRequest } from "../services/api";
 import ClinicalReportPrintDocument from "./ClinicalReportPrintDocument";
 
 const AiReport = ({ patient, testData }) => {
     const report = useMemo(() => buildAiReportData(patient, testData), [patient, testData]);
+    const [aiReport, setAiReport] = useState(null);
+    const [generating, setGenerating] = useState(false);
+    const [generateError, setGenerateError] = useState("");
+
+    const activePatientId = patient?.patientId || patient?.patient_id || patient?._id || patient?.id || "";
+
+    useEffect(() => {
+        setAiReport(null);
+        setGenerateError("");
+    }, [activePatientId]);
+
+    const handleGenerateGeminiReport = async () => {
+        setGenerating(true);
+        setGenerateError("");
+        try {
+            let result;
+            if (activePatientId && activePatientId !== "—") {
+                result = await apiRequest(`/api/reports/patient/${encodeURIComponent(activePatientId)}?audience=clinician`, {
+                    method: "POST",
+                });
+            } else {
+                result = await apiRequest("/api/reports/generate", {
+                    method: "POST",
+                    body: {
+                        patient_info: {
+                            name: report.patientName,
+                            age: report.age === "—" ? null : report.age,
+                            gender: report.sex === "—" ? null : report.sex,
+                            bloodPressure: report.bloodPressure === "—" ? null : report.bloodPressure,
+                            cholesterol: report.cholesterol === "—" ? null : report.cholesterol,
+                            heartRate: report.heartRate === "—" ? null : report.heartRate,
+                        },
+                        clinical_prediction: {
+                            risk_score: report.scorePercent === null ? 0.5 : report.scorePercent / 100,
+                            risk_level: report.risk,
+                            model_name: report.model,
+                        },
+                        audience: "clinician",
+                    },
+                });
+            }
+            setAiReport(result);
+        } catch (err) {
+            setGenerateError(err.message || "AI medical report could not be generated.");
+        } finally {
+            setGenerating(false);
+        }
+    };
+
     const score = report.scorePercent === null ? "—" : `${report.scorePercent}%`;
     const latestPrediction = {
         id: patient?.prediction_id || patient?.assessment_id,
@@ -107,10 +157,66 @@ const AiReport = ({ patient, testData }) => {
 
                 <div className="ai-report-footer">
                     <span>Review source data and confirm the model result before clinical use.</span>
-                    <button type="button" className="secondary-btn" onClick={() => printClinicalReport("clinical-report-printable-area")}>
-                        Print Report
-                    </button>
+                    <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+                        <button
+                            type="button"
+                            className="primary-btn"
+                            onClick={handleGenerateGeminiReport}
+                            disabled={generating}
+                        >
+                            {generating ? "Generating Gemini Report…" : "✨ Generate Gemini AI Report"}
+                        </button>
+                        <button type="button" className="secondary-btn" onClick={() => printClinicalReport("clinical-report-printable-area")}>
+                            Print Report
+                        </button>
+                    </div>
                 </div>
+
+                {generateError && (
+                    <div className="form-error" role="alert" style={{ marginTop: "12px" }}>
+                        ⚠ {generateError}
+                    </div>
+                )}
+
+                {aiReport?.report && (
+                    <div style={{ marginTop: "18px", padding: "18px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "12px" }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: "10px" }}>
+                            <strong style={{ fontSize: "15px", color: "#0f172a" }}>{aiReport.report.report_title}</strong>
+                            <span style={{ fontSize: "11px", fontWeight: 700, padding: "3px 10px", borderRadius: "999px", background: aiReport.generation_source === "gemini" ? "#dbeafe" : "#e2e8f0", color: aiReport.generation_source === "gemini" ? "#1d4ed8" : "#334155" }}>
+                                {aiReport.generation_source === "gemini" ? `Gemini (${aiReport.model_used})` : "Clinical Synthesizer"}
+                            </span>
+                        </div>
+                        <p style={{ margin: "0 0 10px", fontSize: "13.5px", color: "#1e293b", lineHeight: "1.6" }}>
+                            <strong>Executive Summary:</strong> {aiReport.report.executive_summary}
+                        </p>
+                        <p style={{ margin: "0 0 10px", fontSize: "13.5px", color: "#334155", lineHeight: "1.6" }}>
+                            <strong>Risk Assessment:</strong> {aiReport.report.cardiovascular_risk_assessment}
+                        </p>
+                        <p style={{ margin: "0 0 10px", fontSize: "13.5px", color: "#334155", lineHeight: "1.6" }}>
+                            <strong>ECG Interpretation:</strong> {aiReport.report.ecg_interpretation}
+                        </p>
+                        {Array.isArray(aiReport.report.key_risk_drivers) && aiReport.report.key_risk_drivers.length > 0 && (
+                            <div style={{ marginBottom: "10px" }}>
+                                <strong style={{ fontSize: "13px", color: "#0f172a" }}>Key Risk Drivers (SHAP / LIME):</strong>
+                                <ul style={{ margin: "4px 0 0 18px", fontSize: "13px", color: "#334155" }}>
+                                    {aiReport.report.key_risk_drivers.map((d, idx) => (
+                                        <li key={idx}>{d}</li>
+                                    ))}
+                                </ul>
+                            </div>
+                        )}
+                        {Array.isArray(aiReport.report.clinical_recommendations) && aiReport.report.clinical_recommendations.length > 0 && (
+                            <div style={{ marginBottom: "8px" }}>
+                                <strong style={{ fontSize: "13px", color: "#0f172a" }}>Clinical Recommendations:</strong>
+                                <ul style={{ margin: "4px 0 0 18px", fontSize: "13px", color: "#334155" }}>
+                                    {aiReport.report.clinical_recommendations.map((rec, idx) => (
+                                        <li key={idx}>{rec}</li>
+                                    ))}
+                                </ul>
+                            </div>
+                        )}
+                    </div>
+                )}
             </div>
 
             <div className="printable-clinical-report hidden-screen" aria-hidden="true">
@@ -118,6 +224,7 @@ const AiReport = ({ patient, testData }) => {
                     patient={patient}
                     latestClinical={report.clinicalRecord}
                     latestPrediction={latestPrediction}
+                    aiGeneratedReport={aiReport}
                 />
             </div>
         </div>

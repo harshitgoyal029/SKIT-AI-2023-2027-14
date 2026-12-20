@@ -14,8 +14,11 @@ const DoctorDashboardView = ({ patient, currentUser }) => {
     const [loadingPatients, setLoadingPatients] = useState(false);
     const [patientError, setPatientError] = useState("");
     const [explainability, setExplainability] = useState(null);
+    const [explainMethod, setExplainMethod] = useState("SHAP");
     const [explainabilityLoading, setExplainabilityLoading] = useState(false);
     const [explainabilityError, setExplainabilityError] = useState("");
+    const [latestEcg, setLatestEcg] = useState(null);
+    const [multimodalLoading, setMultimodalLoading] = useState(false);
     const [assessmentLoading, setAssessmentLoading] = useState(false);
     const [assessmentError, setAssessmentError] = useState("");
     const [explanationRefresh, setExplanationRefresh] = useState(0);
@@ -66,7 +69,7 @@ const DoctorDashboardView = ({ patient, currentUser }) => {
         }
 
         setExplainabilityLoading(true);
-        apiRequest(`/api/patients/${encodeURIComponent(activePatientId)}/explainability`)
+        apiRequest(`/api/patients/${encodeURIComponent(activePatientId)}/explainability?method=${explainMethod}`)
             .then((data) => {
                 if (!Array.isArray(data?.features)) {
                     throw new Error("Explainability API returned an unexpected response.");
@@ -82,6 +85,16 @@ const DoctorDashboardView = ({ patient, currentUser }) => {
                 if (active) setExplainabilityLoading(false);
             });
         return () => { active = false; };
+    }, [activePatientId, explanationRefresh, explainMethod]);
+
+    useEffect(() => {
+        let active = true;
+        setLatestEcg(null);
+        if (!activePatientId) return () => { active = false; };
+        apiRequest(`/api/predict/ecg/latest?patient_id=${encodeURIComponent(activePatientId)}`)
+            .then((data) => { if (active) setLatestEcg(data); })
+            .catch(() => { if (active) setLatestEcg(null); });
+        return () => { active = false; };
     }, [activePatientId, explanationRefresh]);
 
     const handleAssessment = async () => {
@@ -90,10 +103,10 @@ const DoctorDashboardView = ({ patient, currentUser }) => {
         setAssessmentError("");
         try {
             const result = await apiRequest(`/api/patients/${encodeURIComponent(activePatientId)}/assess`, { method: "POST" });
-            setAssessedCase({ ...activeCase, ...result, riskLevel: result.risk_level });
+            setAssessedCase({ ...activeCase, ...result, riskLevel: result.risk_level, model_name: "clinical_dnn" });
             setRealPatients((current) => current.map((record) =>
                 (record.patientId || record.patient_id || record._id || record.id) === activePatientId
-                    ? { ...record, ...result, riskLevel: result.risk_level }
+                    ? { ...record, ...result, riskLevel: result.risk_level, model_name: "clinical_dnn" }
                     : record
             ));
             setExplanationRefresh((version) => version + 1);
@@ -101,6 +114,40 @@ const DoctorDashboardView = ({ patient, currentUser }) => {
             setAssessmentError(requestError.message || "The model assessment could not be completed.");
         } finally {
             setAssessmentLoading(false);
+        }
+    };
+
+    const handleMultimodalAssessment = async () => {
+        if (!activePatientId || !latestEcg?.ecg_recording_id) return;
+        setMultimodalLoading(true);
+        setAssessmentError("");
+        try {
+            const result = await apiRequest("/api/predict/multimodal", {
+                method: "POST",
+                body: {
+                    patient_id: activePatientId,
+                    ecg_recording_id: latestEcg.ecg_recording_id,
+                    clinical_data: {
+                        age: activeCase?.age ?? 50,
+                        gender: activeCase?.gender || activeCase?.sex || "Male",
+                        bloodPressure: activeCase?.bloodPressure || activeCase?.blood_pressure || "120/80",
+                        cholesterol: activeCase?.cholesterol ?? 200,
+                        heartRate: activeCase?.heartRate ?? activeCase?.heart_rate ?? 75,
+                        diabetes: activeCase?.diabetes || "No",
+                        smoking: activeCase?.smoking || "No",
+                    },
+                },
+            });
+            setAssessedCase({ ...activeCase, ...result, riskLevel: result.risk_level, model_name: "multimodal_fusion" });
+            setRealPatients((current) => current.map((record) =>
+                (record.patientId || record.patient_id || record._id || record.id) === activePatientId
+                    ? { ...record, ...result, riskLevel: result.risk_level, model_name: "multimodal_fusion" }
+                    : record
+            ));
+        } catch (requestError) {
+            setAssessmentError(requestError.message || "Multimodal fusion prediction could not be completed.");
+        } finally {
+            setMultimodalLoading(false);
         }
     };
 
@@ -129,12 +176,19 @@ const DoctorDashboardView = ({ patient, currentUser }) => {
             model: activeCase?.model_name || "Cardiovascular Risk Model",
         },
         explainability: explainability ? {
-            method: explainability.method || "SHAP",
+            method: explainability.method || explainMethod,
             status: "Live",
             topFeatures: explainability.features || [],
-        } : { method: "SHAP", status: "Unavailable", topFeatures: [] },
-        ecg: null,
-    }), [activeCase?.model_name, explainability, riskLevel, riskScore]);
+        } : { method: explainMethod, status: "Unavailable", topFeatures: [] },
+        ecg: latestEcg ? {
+            status: latestEcg.risk_level || "Analyzed",
+            heartRate: latestEcg.heart_rate_bpm,
+            rhythm: latestEcg.rhythm_classification,
+            signalQuality: "12-Lead Filtered",
+            metrics: latestEcg.metrics,
+            findings: latestEcg.clinical_findings,
+        } : null,
+    }), [activeCase?.model_name, explainability, explainMethod, latestEcg, riskLevel, riskScore]);
 
     return (
         <div className="doctor-dashboard-container">
@@ -202,7 +256,7 @@ const DoctorDashboardView = ({ patient, currentUser }) => {
                     className={`doctor-tab-btn ${doctorTab === "explainability" ? "active" : ""}`}
                     onClick={() => setDoctorTab("explainability")}
                 >
-                    🔬 SHAP Explainability (XAI)
+                    🔬 SHAP &amp; LIME Explainability (XAI)
                 </button>
                 <button
                     type="button"
@@ -231,9 +285,16 @@ const DoctorDashboardView = ({ patient, currentUser }) => {
                                 </div>
                             </div>
                             {activeCase && (
-                                <button type="button" className="secondary-btn doctor-assess-btn" onClick={handleAssessment} disabled={assessmentLoading}>
-                                    {assessmentLoading ? "Running assessment…" : "Run model assessment"}
-                                </button>
+                                <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+                                    <button type="button" className="secondary-btn doctor-assess-btn" onClick={handleAssessment} disabled={assessmentLoading}>
+                                        {assessmentLoading ? "Running assessment…" : "Run clinical assessment"}
+                                    </button>
+                                    {latestEcg?.ecg_recording_id && (
+                                        <button type="button" className="primary-btn doctor-assess-btn" onClick={handleMultimodalAssessment} disabled={multimodalLoading}>
+                                            {multimodalLoading ? "Fusing models…" : "⚡ Run Multimodal Fusion (Clinical + ECG)"}
+                                        </button>
+                                    )}
+                                </div>
                             )}
                             {assessmentError && <p className="form-error" role="alert">{assessmentError}</p>}
                             <p className="gauge-explanation">
@@ -273,14 +334,36 @@ const DoctorDashboardView = ({ patient, currentUser }) => {
                     {/* ECG Analysis Component */}
                     <div className="doctor-card" style={{ marginTop: "24px" }}>
                         <EcgAnalysis ecg={dashboardData.ecg || { status: "No ECG data" }} />
+                        {latestEcg && (
+                            <div style={{ marginTop: "14px", padding: "14px", background: "#f8fafc", borderRadius: "10px", border: "1px solid #e2e8f0" }}>
+                                <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "8px", marginBottom: "8px" }}>
+                                    <strong style={{ fontSize: "13.5px", color: "#0f172a" }}>
+                                        Automated ECG Biomarkers ({latestEcg.risk_level} &middot; {Math.round(latestEcg.risk_score * 100)}%)
+                                    </strong>
+                                    {latestEcg.metrics && (
+                                        <span style={{ fontSize: "12px", color: "#475569" }}>
+                                            QRS: {latestEcg.metrics.qrs_duration_ms} ms &middot; QTc: {latestEcg.metrics.qtc_interval_ms} ms &middot; HRV SDNN: {latestEcg.metrics.hrv_sdnn_ms} ms
+                                        </span>
+                                    )}
+                                </div>
+                                {Array.isArray(latestEcg.clinical_findings) && latestEcg.clinical_findings.length > 0 && (
+                                    <ul style={{ margin: "4px 0 0 18px", fontSize: "13px", color: "#334155" }}>
+                                        {latestEcg.clinical_findings.map((finding, idx) => (
+                                            <li key={idx}>{finding}</li>
+                                        ))}
+                                    </ul>
+                                )}
+                            </div>
+                        )}
                     </div>
                 </div>
             )}
 
-            {/* Tab 2: SHAP Explainability */}
+            {/* Tab 2: SHAP & LIME Explainability */}
             {doctorTab === "explainability" && (
                 <div className="doctor-tab-content">
                     <div className="doctor-card">
+<<<<<<< Updated upstream
                         <h3>SHAP (SHapley Additive exPlanations) Diagnostic Attribution</h3>
                         <p className="doctor-explainability-intro">
                             Stored, signed feature attributions for the selected patient assessment, when available.
@@ -288,6 +371,29 @@ const DoctorDashboardView = ({ patient, currentUser }) => {
                         {explainability?.method_detail && (
                             <p className="doctor-explainability-method">Attribution method: {explainability.method_detail}</p>
                         )}
+=======
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px" }}>
+                            <div>
+                                <h3>{explainMethod} Diagnostic Attribution</h3>
+                                <p className="doctor-explainability-intro">
+                                    Stored feature attributions for the selected patient assessment, when available.
+                                </p>
+                            </div>
+                            <div style={{ display: "flex", gap: "8px" }}>
+                                {["SHAP", "LIME"].map((m) => (
+                                    <button
+                                        key={m}
+                                        type="button"
+                                        className={explainMethod === m ? "primary-btn" : "secondary-btn"}
+                                        style={{ padding: "6px 14px", fontSize: "12px" }}
+                                        onClick={() => setExplainMethod(m)}
+                                    >
+                                        {m}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+>>>>>>> Stashed changes
                         {explainabilityLoading && <p role="status">Loading feature attributions…</p>}
                         {explainabilityError && <p className="form-error" role="alert">{explainabilityError}</p>}
                         {!explainabilityLoading && !explainabilityError && explainability?.features?.length === 0 && (

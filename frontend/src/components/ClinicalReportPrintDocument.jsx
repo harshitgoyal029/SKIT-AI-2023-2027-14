@@ -6,7 +6,7 @@ const displayValue = (value, unit = "") => {
     return `${value}${unit ? ` ${unit}` : ""}`;
 };
 
-const ClinicalReportPrintDocument = ({ patient, currentUser, latestClinical, latestPrediction }) => {
+const ClinicalReportPrintDocument = ({ patient, currentUser, latestClinical, latestPrediction, aiGeneratedReport }) => {
     const generatedAt = new Date();
     const patientName = currentUser?.full_name || currentUser?.name || patient?.name || "Not provided";
     const patientId = patient?.patientId || patient?.patient_id || currentUser?.id || currentUser?._id || "Not provided";
@@ -119,6 +119,32 @@ const ClinicalReportPrintDocument = ({ patient, currentUser, latestClinical, lat
                     <p>{topFeatures.slice(0, 8).join(", ")}</p>
                 ) : <p>No feature contribution data is available for this assessment.</p>}
             </section>
+
+            {aiGeneratedReport?.report && (
+                <section className="print-section">
+                    <h3 className="print-section-header">
+                        AI Medical Report Synthesis ({aiGeneratedReport.model_used || "Gemini AI"})
+                    </h3>
+                    <p style={{ margin: "0 0 8px", fontSize: "12.5px", lineHeight: "1.5" }}>
+                        <strong>Executive Summary:</strong> {aiGeneratedReport.report.executive_summary}
+                    </p>
+                    {aiGeneratedReport.report.ecg_interpretation && (
+                        <p style={{ margin: "0 0 8px", fontSize: "12.5px", lineHeight: "1.5" }}>
+                            <strong>ECG Interpretation:</strong> {aiGeneratedReport.report.ecg_interpretation}
+                        </p>
+                    )}
+                    {Array.isArray(aiGeneratedReport.report.clinical_recommendations) && aiGeneratedReport.report.clinical_recommendations.length > 0 && (
+                        <>
+                            <strong style={{ fontSize: "12.5px" }}>Recommended Clinical Actions:</strong>
+                            <ul className="print-xai-list" style={{ marginTop: "4px" }}>
+                                {aiGeneratedReport.report.clinical_recommendations.map((rec, idx) => (
+                                    <li key={idx}>{rec}</li>
+                                ))}
+                            </ul>
+                        </>
+                    )}
+                </section>
+            )}
 
             <section className="print-section print-doctor-words-section">
                 <h3 className="print-section-header">Clinician review notes</h3>
