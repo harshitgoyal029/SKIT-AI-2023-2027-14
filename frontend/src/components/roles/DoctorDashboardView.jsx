@@ -363,21 +363,15 @@ const DoctorDashboardView = ({ patient, currentUser }) => {
             {doctorTab === "explainability" && (
                 <div className="doctor-tab-content">
                     <div className="doctor-card">
-<<<<<<< Updated upstream
-                        <h3>SHAP (SHapley Additive exPlanations) Diagnostic Attribution</h3>
-                        <p className="doctor-explainability-intro">
-                            Stored, signed feature attributions for the selected patient assessment, when available.
-                        </p>
-                        {explainability?.method_detail && (
-                            <p className="doctor-explainability-method">Attribution method: {explainability.method_detail}</p>
-                        )}
-=======
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px" }}>
                             <div>
                                 <h3>{explainMethod} Diagnostic Attribution</h3>
                                 <p className="doctor-explainability-intro">
-                                    Stored feature attributions for the selected patient assessment, when available.
+                                    Stored, signed feature attributions for the selected patient assessment, when available.
                                 </p>
+                                {explainability?.method_detail && (
+                                    <p className="doctor-explainability-method">Attribution method: {explainability.method_detail}</p>
+                                )}
                             </div>
                             <div style={{ display: "flex", gap: "8px" }}>
                                 {["SHAP", "LIME"].map((m) => (
@@ -393,7 +387,6 @@ const DoctorDashboardView = ({ patient, currentUser }) => {
                                 ))}
                             </div>
                         </div>
->>>>>>> Stashed changes
                         {explainabilityLoading && <p role="status">Loading feature attributions…</p>}
                         {explainabilityError && <p className="form-error" role="alert">{explainabilityError}</p>}
                         {!explainabilityLoading && !explainabilityError && explainability?.features?.length === 0 && (
