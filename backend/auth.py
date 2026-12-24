@@ -7,6 +7,7 @@ from typing import Literal, Optional
 
 import jwt
 from bson import ObjectId
+from bson.errors import InvalidId
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, EmailStr, Field
@@ -18,7 +19,8 @@ from security import create_access_token, decode_access_token, hash_password, ve
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 
-bearer_scheme = HTTPBearer()
+bearer_scheme = HTTPBearer(auto_error=False)
+BEARER_HEADERS = {"WWW-Authenticate": "Bearer"}
 Role = Literal["admin", "doctor", "clinician", "patient", "lab_technician"]
 
 
@@ -76,17 +78,24 @@ class DemoAccount(BaseModel):
 
 
 def get_current_user(
-    credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
     db: Database = Depends(get_db),
 ) -> dict:
     """Decode the Bearer token and return the user document from MongoDB."""
+    if credentials is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Bearer token required.",
+            headers=BEARER_HEADERS,
+        )
     try:
         payload = decode_access_token(credentials.credentials)
         user_id = ObjectId(payload["sub"])
-    except (jwt.PyJWTError, ValueError, KeyError):
+    except (jwt.PyJWTError, InvalidId, ValueError, TypeError, KeyError):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired token.",
+            headers=BEARER_HEADERS,
         )
 
     user = db["users"].find_one({"_id": user_id})
@@ -94,6 +103,7 @@ def get_current_user(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Account not found or inactive.",
+            headers=BEARER_HEADERS,
         )
     return user
 
@@ -208,6 +218,7 @@ def login(body: LoginRequest, db: Database = Depends(get_db)) -> LoginResponse:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",
+            headers=BEARER_HEADERS,
         )
 
     # Check role alignment if caller specified a portal role
