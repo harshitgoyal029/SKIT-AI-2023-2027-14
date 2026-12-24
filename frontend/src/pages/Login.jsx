@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { getStoredUser, isAuthenticated, login } from "../services/authService";
 import { HridayaShieldIcon } from "../components/HridayaLogo";
 import PasswordField from "../components/PasswordField";
-import { validateEmail } from "../services/authFormValidation";
+import { getSafeReturnPath, validateEmail } from "../services/authFormValidation";
 
 const Login = () => {
     const navigate = useNavigate();
@@ -16,9 +16,9 @@ const Login = () => {
 
     useEffect(() => {
         if (isAuthenticated() && getStoredUser()) {
-            navigate("/dashboard", { replace: true });
+            navigate(getSafeReturnPath(location.state?.from), { replace: true });
         }
-    }, [navigate]);
+    }, [navigate, location.state]);
 
     const handleChange = (event) => {
         setFieldErrors((current) => ({ ...current, [event.target.name]: "" }));
@@ -43,7 +43,7 @@ const Login = () => {
 
         try {
             await login(formData.email, formData.password);
-            navigate(location.state?.from || "/dashboard", { replace: true });
+            navigate(getSafeReturnPath(location.state?.from), { replace: true });
         } catch (requestError) {
             setError(requestError.message || "Unable to sign in. Please try again.");
         } finally {

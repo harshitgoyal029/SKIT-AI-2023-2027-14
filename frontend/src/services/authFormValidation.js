@@ -4,3 +4,10 @@ export const validateEmail = (value) => {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return "Please enter a valid email address.";
     return "";
 };
+
+export const getSafeReturnPath = (value) => {
+    if (typeof value !== "string" || !value.startsWith("/") || value.startsWith("//") || /[\\\u0000-\u001f]/.test(value)) {
+        return "/dashboard";
+    }
+    return value;
+};

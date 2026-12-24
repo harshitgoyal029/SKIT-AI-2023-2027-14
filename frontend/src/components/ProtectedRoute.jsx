@@ -1,74 +1,91 @@
 import React, { useEffect, useState } from "react";
 import { Navigate, useLocation } from "react-router-dom";
-import { getCurrentUser, getStoredUser, isAuthenticated } from "../services/authService";
+import { getCurrentUser, getSessionExpiry, isAuthenticated, logout } from "../services/authService";
 import { HridayaShieldIcon } from "./HridayaLogo";
 
 const ProtectedRoute = ({ children }) => {
     const location = useLocation();
-    const [checking, setChecking] = useState(true);
-    const [authenticated, setAuthenticated] = useState(false);
+    const [status, setStatus] = useState("checking");
+    const [attempt, setAttempt] = useState(0);
 
     useEffect(() => {
         let active = true;
+        setStatus("checking");
 
         const verifySession = async () => {
             if (!isAuthenticated()) {
-                if (active) {
-                    setAuthenticated(false);
-                    setChecking(false);
-                }
+                logout();
+                if (active) setStatus("signed-out");
                 return;
             }
-
             try {
                 const user = await getCurrentUser();
-                if (active) {
-                    setAuthenticated(Boolean(user || getStoredUser()));
-                }
-            } catch (error) {
-                console.error("Unable to verify authentication session:", error);
-                if (active) {
-                    // Keep the local session available during temporary backend/network outages.
-                    setAuthenticated(Boolean(getStoredUser()));
-                }
-            } finally {
-                if (active) {
-                    setChecking(false);
-                }
+                if (active) setStatus(user ? "verified" : "signed-out");
+            } catch {
+                if (active) setStatus("unavailable");
             }
         };
 
         verifySession();
+        return () => { active = false; };
+    }, [attempt]);
 
+    useEffect(() => {
+        const signOut = () => {
+            logout();
+            setStatus("signed-out");
+        };
+        const handleStorage = (event) => {
+            if (event.key === null || ["cvd_xai_access_token", "cvd_token", "cvd_xai_session_expires_at"].includes(event.key)) {
+                if (!isAuthenticated()) signOut();
+                else setAttempt((value) => value + 1);
+            }
+        };
+        window.addEventListener("cvd-xai:unauthorized", signOut);
+        window.addEventListener("storage", handleStorage);
         return () => {
-            active = false;
+            window.removeEventListener("cvd-xai:unauthorized", signOut);
+            window.removeEventListener("storage", handleStorage);
         };
     }, []);
 
     useEffect(() => {
-        const handleUnauthorized = () => setAuthenticated(false);
-        window.addEventListener("cvd-xai:unauthorized", handleUnauthorized);
-        return () => window.removeEventListener("cvd-xai:unauthorized", handleUnauthorized);
-    }, []);
+        if (status !== "verified") return;
+        const expiry = getSessionExpiry();
+        if (expiry === null) return;
+        let timer;
+        const checkExpiry = () => {
+            if (!isAuthenticated()) {
+                logout();
+                setStatus("signed-out");
+            } else {
+                timer = window.setTimeout(checkExpiry, Math.min(Math.max(expiry - Date.now(), 0), 2147483647));
+            }
+        };
+        checkExpiry();
+        return () => window.clearTimeout(timer);
+    }, [status]);
 
-    if (checking) {
+    if (status === "checking" || status === "unavailable") {
         return (
             <div className="auth-page">
-                <div className="auth-card auth-loading-card">
+                <div className="auth-card auth-loading-card" role="status">
                     <div style={{ display: "flex", justifyContent: "center", marginBottom: "12px" }}>
                         <HridayaShieldIcon size={46} />
                     </div>
-                    <h2>Checking secure session</h2>
-                    <p>Please wait while your Hridaya Rakshak AI session is verified.</p>
+                    <h2>{status === "checking" ? "Checking secure session" : "Unable to verify session"}</h2>
+                    <p>{status === "checking" ? "Please wait while your session is verified." : "Check your connection and try again."}</p>
+                    {status === "unavailable" && (
+                        <button className="primary-btn auth-btn" onClick={() => setAttempt((value) => value + 1)}>Retry</button>
+                    )}
                 </div>
             </div>
         );
     }
 
-    if (!authenticated) {
-        return <Navigate to="/login" replace state={{ from: location.pathname }} />;
+    if (status === "signed-out") {
+        return <Navigate to="/login" replace state={{ from: location.pathname + location.search + location.hash }} />;
     }
-
     return children;
 };
 

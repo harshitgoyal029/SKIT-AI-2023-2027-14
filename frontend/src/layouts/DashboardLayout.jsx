@@ -15,10 +15,6 @@ const DashboardLayout = () => {
     useEffect(() => {
         const handleOnline = () => setOnline(true);
         const handleOffline = () => setOnline(false);
-        const handleUnauthorized = () => {
-            setUser(null);
-            navigate("/login", { replace: true });
-        };
         const navigationBreakpoint = window.matchMedia("(min-width: 701px)");
         const syncNavigation = () => setSidebarOpen(navigationBreakpoint.matches);
 
@@ -27,15 +23,13 @@ const DashboardLayout = () => {
 
         window.addEventListener("online", handleOnline);
         window.addEventListener("offline", handleOffline);
-        window.addEventListener("cvd-xai:unauthorized", handleUnauthorized);
 
         return () => {
             window.removeEventListener("online", handleOnline);
             window.removeEventListener("offline", handleOffline);
-            window.removeEventListener("cvd-xai:unauthorized", handleUnauthorized);
             navigationBreakpoint.removeEventListener("change", syncNavigation);
         };
-    }, [navigate]);
+    }, []);
 
     const handleLogout = () => {
         logout();
