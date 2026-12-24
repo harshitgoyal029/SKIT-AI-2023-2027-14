@@ -77,6 +77,7 @@ export const createApiClient = ({
         const {
             headers: customHeaders = {},
             body,
+            notifyUnauthorized = true,
             ...requestOptions
         } = options;
 
@@ -104,7 +105,7 @@ export const createApiClient = ({
         if (!response.ok) {
             const message = formatApiError(data, response.status);
 
-            if (response.status === 401) {
+            if (response.status === 401 && notifyUnauthorized) {
                 onUnauthorized();
             }
 

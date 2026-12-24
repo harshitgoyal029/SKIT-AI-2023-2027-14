@@ -2,15 +2,23 @@ import { apiRequest } from "./api";
 
 const TOKEN_KEY = "cvd_xai_access_token";
 const USER_KEY = "cvd_xai_user";
+const EXPIRY_KEY = "cvd_xai_session_expires_at";
 
 export const login = async (email, password) => {
     const data = await apiRequest("/api/auth/login", {
         method: "POST",
         body: { email: email.trim().toLowerCase(), password },
+        notifyUnauthorized: false,
     });
 
+    if (!data?.access_token || !data?.user) {
+        throw new Error("The sign-in response was incomplete. Please try again.");
+    }
+
+    logout();
     localStorage.setItem(TOKEN_KEY, data.access_token);
     localStorage.setItem(USER_KEY, JSON.stringify(data.user));
+    if (data.expires_at) localStorage.setItem(EXPIRY_KEY, data.expires_at);
     // Mirror storage keys for backward compatibility across components
     localStorage.setItem("cvd_token", data.access_token);
     localStorage.setItem("cvd_user", JSON.stringify(data.user));
@@ -24,6 +32,7 @@ export const login = async (email, password) => {
 export const register = async ({ name, email, password }) =>
     apiRequest("/api/auth/register", {
         method: "POST",
+        notifyUnauthorized: false,
         body: {
             full_name: name.trim(),
             email: email.trim().toLowerCase(),
@@ -32,9 +41,8 @@ export const register = async ({ name, email, password }) =>
     });
 
 export const getCurrentUser = async () => {
-    const token = localStorage.getItem(TOKEN_KEY);
-
-    if (!token) {
+    if (!isAuthenticated()) {
+        logout();
         return null;
     }
 
@@ -54,20 +62,29 @@ export const getCurrentUser = async () => {
 
 export const getStoredUser = () => {
     try {
-        const value = localStorage.getItem(USER_KEY);
+        const value = localStorage.getItem(USER_KEY) || localStorage.getItem("cvd_user");
         return value ? JSON.parse(value) : null;
     } catch {
         return null;
     }
 };
 
-export const getAccessToken = () => localStorage.getItem(TOKEN_KEY);
+export const getAccessToken = () => localStorage.getItem(TOKEN_KEY) || localStorage.getItem("cvd_token");
 
-export const isAuthenticated = () => Boolean(getAccessToken());
+export const getSessionExpiry = () => {
+    const expiry = Date.parse(localStorage.getItem(EXPIRY_KEY) || "");
+    return Number.isFinite(expiry) ? expiry : null;
+};
+
+export const isAuthenticated = () => {
+    const expiry = getSessionExpiry();
+    return Boolean(getAccessToken()) && (expiry === null || Date.now() < expiry);
+};
 
 export const logout = () => {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(USER_KEY);
+    localStorage.removeItem(EXPIRY_KEY);
     localStorage.removeItem("cvd_token");
     localStorage.removeItem("cvd_user");
     localStorage.removeItem("cvd_role");
