@@ -2,6 +2,8 @@ import React, { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { register } from "../services/authService";
 import { HridayaShieldIcon } from "../components/HridayaLogo";
+import PasswordField from "../components/PasswordField";
+import { validateEmail } from "../services/authFormValidation";
 
 const Register = () => {
     const navigate = useNavigate();
@@ -12,9 +14,12 @@ const Register = () => {
         confirmPassword: "",
     });
     const [error, setError] = useState("");
+    const [fieldErrors, setFieldErrors] = useState({});
     const [loading, setLoading] = useState(false);
 
     const handleChange = (event) => {
+        const { name } = event.target;
+        setFieldErrors((current) => ({ ...current, [name]: "", ...(name === "password" ? { confirmPassword: "" } : {}) }));
         setFormData((current) => ({
             ...current,
             [event.target.name]: event.target.value,
@@ -26,25 +31,14 @@ const Register = () => {
         event.preventDefault();
         setError("");
 
-        if (formData.name.trim().length < 2) {
-            setError("Please enter your full name.");
-            return;
-        }
-
-        if (!formData.email.trim()) {
-            setError("Please enter your email.");
-            return;
-        }
-
-        if (formData.password.length < 8) {
-            setError("Password must contain at least 8 characters.");
-            return;
-        }
-
-        if (formData.password !== formData.confirmPassword) {
-            setError("Passwords do not match.");
-            return;
-        }
+        const errors = {
+            name: formData.name.trim().length < 2 ? "Please enter your full name." : "",
+            email: validateEmail(formData.email),
+            password: formData.password.length < 8 ? "Password must contain at least 8 characters." : "",
+            confirmPassword: !formData.confirmPassword || formData.password !== formData.confirmPassword ? "Passwords do not match." : "",
+        };
+        setFieldErrors(errors);
+        if (Object.values(errors).some(Boolean)) return;
 
         setLoading(true);
 
@@ -73,7 +67,7 @@ const Register = () => {
                     <p>Register for Hridaya Rakshak AI clinical system</p>
                 </div>
 
-                {error && <div className="form-error">⚠ {error}</div>}
+                {error && <div className="form-error" role="alert">⚠ {error}</div>}
 
                 <form onSubmit={handleSubmit} noValidate>
                     <div className="form-group">
@@ -87,7 +81,10 @@ const Register = () => {
                             value={formData.name}
                             onChange={handleChange}
                             disabled={loading}
+                            aria-invalid={Boolean(fieldErrors.name)}
+                            aria-describedby={fieldErrors.name ? "register-name-error" : undefined}
                         />
+                        {fieldErrors.name && <small className="field-error" id="register-name-error">{fieldErrors.name}</small>}
                     </div>
 
                     <div className="form-group">
@@ -101,36 +98,18 @@ const Register = () => {
                             value={formData.email}
                             onChange={handleChange}
                             disabled={loading}
+                            aria-invalid={Boolean(fieldErrors.email)}
+                            aria-describedby={fieldErrors.email ? "register-email-error" : undefined}
                         />
+                        {fieldErrors.email && <small className="field-error" id="register-email-error">{fieldErrors.email}</small>}
                     </div>
 
-                    <div className="form-group">
-                        <label htmlFor="register-password">Password</label>
-                        <input
-                            id="register-password"
-                            type="password"
-                            name="password"
-                            autoComplete="new-password"
-                            placeholder="Minimum 8 characters"
-                            value={formData.password}
-                            onChange={handleChange}
-                            disabled={loading}
-                        />
-                    </div>
-
-                    <div className="form-group">
-                        <label htmlFor="register-confirm-password">Confirm Password</label>
-                        <input
-                            id="register-confirm-password"
-                            type="password"
-                            name="confirmPassword"
-                            autoComplete="new-password"
-                            placeholder="Re-enter your password"
-                            value={formData.confirmPassword}
-                            onChange={handleChange}
-                            disabled={loading}
-                        />
-                    </div>
+                    <PasswordField id="register-password" name="password" autoComplete="new-password"
+                        placeholder="Minimum 8 characters" value={formData.password} onChange={handleChange}
+                        disabled={loading} error={fieldErrors.password} />
+                    <PasswordField id="register-confirm-password" label="Confirm Password" name="confirmPassword"
+                        autoComplete="new-password" placeholder="Re-enter your password" value={formData.confirmPassword}
+                        onChange={handleChange} disabled={loading} error={fieldErrors.confirmPassword} />
 
                     <button type="submit" className="primary-btn auth-btn" disabled={loading}>
                         {loading ? "Creating account..." : "Create Account"}
