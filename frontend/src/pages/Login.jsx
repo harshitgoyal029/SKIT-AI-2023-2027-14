@@ -2,12 +2,15 @@ import React, { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { getStoredUser, isAuthenticated, login } from "../services/authService";
 import { HridayaShieldIcon } from "../components/HridayaLogo";
+import PasswordField from "../components/PasswordField";
+import { validateEmail } from "../services/authFormValidation";
 
 const Login = () => {
     const navigate = useNavigate();
     const location = useLocation();
     const [formData, setFormData] = useState({ email: "", password: "" });
     const [error, setError] = useState("");
+    const [fieldErrors, setFieldErrors] = useState({});
     const [loading, setLoading] = useState(false);
     const [message, setMessage] = useState(location.state?.message || "");
 
@@ -18,6 +21,7 @@ const Login = () => {
     }, [navigate]);
 
     const handleChange = (event) => {
+        setFieldErrors((current) => ({ ...current, [event.target.name]: "" }));
         setFormData((current) => ({
             ...current,
             [event.target.name]: event.target.value,
@@ -31,15 +35,9 @@ const Login = () => {
         setError("");
         setMessage("");
 
-        if (!formData.email.trim()) {
-            setError("Please enter your email.");
-            return;
-        }
-
-        if (!formData.password) {
-            setError("Please enter your password.");
-            return;
-        }
+        const errors = { email: validateEmail(formData.email), password: formData.password ? "" : "Please enter your password." };
+        setFieldErrors(errors);
+        if (Object.values(errors).some(Boolean)) return;
 
         setLoading(true);
 
@@ -66,7 +64,7 @@ const Login = () => {
                 </div>
 
                 {message && <div className="form-success">✓ {message}</div>}
-                {error && <div className="form-error">⚠ {error}</div>}
+                {error && <div className="form-error" role="alert">⚠ {error}</div>}
 
                 <form onSubmit={handleSubmit} noValidate>
                     <div className="form-group">
@@ -80,22 +78,15 @@ const Login = () => {
                             value={formData.email}
                             onChange={handleChange}
                             disabled={loading}
+                            aria-invalid={Boolean(fieldErrors.email)}
+                            aria-describedby={fieldErrors.email ? "login-email-error" : undefined}
                         />
+                        {fieldErrors.email && <small className="field-error" id="login-email-error">{fieldErrors.email}</small>}
                     </div>
 
-                    <div className="form-group">
-                        <label htmlFor="login-password">Password</label>
-                        <input
-                            id="login-password"
-                            type="password"
-                            name="password"
-                            autoComplete="current-password"
-                            placeholder="Enter your password"
-                            value={formData.password}
-                            onChange={handleChange}
-                            disabled={loading}
-                        />
-                    </div>
+                    <PasswordField id="login-password" name="password" autoComplete="current-password"
+                        placeholder="Enter your password" value={formData.password} onChange={handleChange}
+                        disabled={loading} error={fieldErrors.password} />
 
                     <button type="submit" className="primary-btn auth-btn" disabled={loading}>
                         {loading ? "Signing in..." : "Login"}
