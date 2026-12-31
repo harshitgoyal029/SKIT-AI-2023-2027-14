@@ -5,11 +5,26 @@ const USER_KEY = "cvd_xai_user";
 const EXPIRY_KEY = "cvd_xai_session_expires_at";
 
 export const login = async (email, password) => {
-    const data = await apiRequest("/api/auth/login", {
-        method: "POST",
-        body: { email: email.trim().toLowerCase(), password },
-        notifyUnauthorized: false,
-    });
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 20000);
+    let data;
+    try {
+        data = await apiRequest("/api/auth/login", {
+            method: "POST",
+            body: { email: email.trim().toLowerCase(), password },
+            notifyUnauthorized: false,
+            signal: controller.signal,
+        });
+    } catch (error) {
+        if (controller.signal.aborted) {
+            const timeoutError = new Error("Sign-in took too long. Check your connection and try again.");
+            timeoutError.name = "TimeoutError";
+            throw timeoutError;
+        }
+        throw error;
+    } finally {
+        window.clearTimeout(timeoutId);
+    }
 
     if (!data?.access_token || !data?.user) {
         throw new Error("The sign-in response was incomplete. Please try again.");
