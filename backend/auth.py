@@ -214,7 +214,7 @@ def login(body: LoginRequest, db: Database = Depends(get_db)) -> LoginResponse:
 
     user = db["users"].find_one({"email": body.email.lower()})
 
-    if not user or not user.get("is_active", True) or not verify_password(body.password, user["password_hash"]):
+    if not user or not user.get("is_active", True) or not verify_password(body.password, user.get("password_hash", "")):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",

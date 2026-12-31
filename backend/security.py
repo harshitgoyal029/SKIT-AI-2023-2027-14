@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import jwt
 from pwdlib import PasswordHash
+from pwdlib.exceptions import UnknownHashError
 
 from config import settings
 
@@ -21,7 +22,10 @@ def hash_password(password: str) -> str:
 
 def verify_password(plain: str, hashed: str) -> bool:
     """Check a plain-text password against its Argon2 hash."""
-    return _hasher.verify(plain, hashed)
+    try:
+        return _hasher.verify(plain, hashed)
+    except (UnknownHashError, TypeError, ValueError):
+        return False
 
 
 # ── JWT tokens ───────────────────────────────────────────────────
