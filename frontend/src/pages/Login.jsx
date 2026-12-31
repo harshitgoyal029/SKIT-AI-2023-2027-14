@@ -72,6 +72,7 @@ const Login = () => {
                         <input
                             id="login-email"
                             type="email"
+                            maxLength={254}
                             name="email"
                             autoComplete="email"
                             placeholder="Enter your email"

@@ -75,6 +75,7 @@ const Register = () => {
                         <input
                             id="register-name"
                             type="text"
+                            maxLength={150}
                             name="name"
                             autoComplete="name"
                             placeholder="Enter your full name"
@@ -92,6 +93,7 @@ const Register = () => {
                         <input
                             id="register-email"
                             type="email"
+                            maxLength={254}
                             name="email"
                             autoComplete="email"
                             placeholder="Enter your email"

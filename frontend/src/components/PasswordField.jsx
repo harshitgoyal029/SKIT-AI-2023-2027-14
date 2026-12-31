@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 
-const PasswordField = ({ id, label = "Password", name, value, onChange, disabled, autoComplete, placeholder, error }) => {
+const PasswordField = ({ id, label = "Password", name, value, onChange, disabled, autoComplete, placeholder, error, maxLength = 128 }) => {
     const [visible, setVisible] = useState(false);
     const errorId = `${id}-error`;
 
@@ -17,6 +17,7 @@ const PasswordField = ({ id, label = "Password", name, value, onChange, disabled
                     disabled={disabled}
                     autoComplete={autoComplete}
                     placeholder={placeholder}
+                    maxLength={maxLength}
                     aria-invalid={Boolean(error)}
                     aria-describedby={error ? errorId : undefined}
                 />

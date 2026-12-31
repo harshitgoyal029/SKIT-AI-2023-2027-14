@@ -31,7 +31,7 @@ class RegisterRequest(BaseModel):
     full_name: Optional[str] = Field(default=None, max_length=150)
     name: Optional[str] = Field(default=None, max_length=150)
     email: EmailStr
-    password: str = Field(min_length=6, max_length=128)
+    password: str = Field(min_length=8, max_length=128)
     role: Role = "patient"
 
     def get_display_name(self) -> str:
@@ -44,7 +44,7 @@ class RegisterRequest(BaseModel):
 
 class LoginRequest(BaseModel):
     email: EmailStr
-    password: str = Field(min_length=1)
+    password: str = Field(min_length=1, max_length=128)
     role: Optional[Role] = None
 
 
