@@ -67,9 +67,9 @@ const Register = () => {
                     <p>Register for Hridaya Rakshak AI clinical system</p>
                 </div>
 
-                {error && <div className="form-error" role="alert">⚠ {error}</div>}
+                {error && <div className="form-error" role="alert" aria-live="assertive">⚠ {error}</div>}
 
-                <form onSubmit={handleSubmit} noValidate>
+                <form onSubmit={handleSubmit} noValidate aria-busy={loading}>
                     <div className="form-group">
                         <label htmlFor="register-name">Full Name</label>
                         <input

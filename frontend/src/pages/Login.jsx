@@ -63,10 +63,10 @@ const Login = () => {
                     <p>Sign in to your clinical account</p>
                 </div>
 
-                {message && <div className="form-success">✓ {message}</div>}
-                {error && <div className="form-error" role="alert">⚠ {error}</div>}
+                {message && <div className="form-success" role="status" aria-live="polite">✓ {message}</div>}
+                {error && <div className="form-error" role="alert" aria-live="assertive">⚠ {error}</div>}
 
-                <form onSubmit={handleSubmit} noValidate>
+                <form onSubmit={handleSubmit} noValidate aria-busy={loading}>
                     <div className="form-group">
                         <label htmlFor="login-email">Email</label>
                         <input
