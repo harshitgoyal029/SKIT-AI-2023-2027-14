@@ -5,9 +5,18 @@ export const validateEmail = (value) => {
     return "";
 };
 
+const protectedPaths = new Set([
+    "/",
+    "/dashboard",
+    "/prediction-results",
+    "/patient-registration",
+    "/data-upload",
+]);
+
 export const getSafeReturnPath = (value) => {
     if (typeof value !== "string" || !value.startsWith("/") || value.startsWith("//") || /[\\\u0000-\u001f]/.test(value)) {
         return "/dashboard";
     }
-    return value;
+    const pathname = value.split(/[?#]/, 1)[0];
+    return protectedPaths.has(pathname) ? value : "/dashboard";
 };
